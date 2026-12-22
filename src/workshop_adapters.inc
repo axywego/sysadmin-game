@@ -11,6 +11,69 @@ std::vector<std::pair<AABB2,float>> workshopPhysicalSurfaces(){
     for(const auto& f:furniture) if(baseItem(f.type))out.push_back({footprint(f.type,f.pos,f.rotation),f.type==Desk?.815f:2.f});
     return out;
 }
+// Physical support surfaces and non-solid furniture obstructions for external cable path planning.
+// This uses current placement transforms and the same exact authored dimensions as drawWorld.
+namespace {
+AABB2 cableBounds(Vector3 root,int rot,Vector3 offset,float w,float dep) {
+    Vector3 pos=localToWorld(root,rot,offset);
+    if(rot%2)std::swap(w,dep);
+    return {pos.x-w*.5f,pos.z-dep*.5f,pos.x+w*.5f,pos.z+dep*.5f};
+}
+void cableOutletGeometry(std::vector<CableSupport>* surfaces,std::vector<CableObstacle>* obstacles) {
+    // Permanently mounted floor outlet boxes are rendered in workshopDrawWorld; dynamic
+    // outlets share a continuous rail and bench outlets share the service power strip.
+    for(const Vector3& p:outlets)if(p.y>=.09f) {
+        AABB2 b{p.x-.085f,p.z-.075f,p.x+.085f,p.z+.075f};
+        if(surfaces)surfaces->push_back({b,p.y-.018f});
+        if(obstacles) {
+            obstacles->push_back({b,0.f,p.y-.018f});
+            obstacles->push_back({{p.x-.10f,p.z-.09f,p.x+.10f,p.z+.09f},0.f,.024f});
+        }
+    }
+    for(const auto& f:furniture)if(baseItem(f.type)) {
+        const float z=f.type==Desk?-.53f:-.36f,w=f.type==Desk?1.64f:.96f;
+        AABB2 b=cableBounds(f.pos,f.rotation,{0,0,z},w,.18f);
+        if(surfaces)surfaces->push_back({b,.052f});
+        if(obstacles)obstacles->push_back({b,0,.052f});
+    }
+    const AABB2 benchRail{-0.85f,PcServiceDesk.z-.60f,.85f,PcServiceDesk.z-.42f};
+    if(surfaces)surfaces->push_back({benchRail,.122f});
+    if(obstacles)obstacles->push_back({benchRail,0,.122f});
+}
+}
+void workshopCableSupports(std::vector<CableSupport>& out) {
+    worldDeskCableGeometry(deliveryPos,2.1f,1.15f,.815f,0,&out,nullptr);
+    for(const auto& f:furniture) {
+        if(f.type==Desk)worldDeskCableGeometry(f.pos,2.1f,1.15f,.815f,f.rotation,&out,nullptr);
+        else if(f.type==Rack) {
+            worldRackCableGeometry(f.pos,1.05f,.76f,f.rotation,&out,nullptr);
+            for(Item t:{Switch,Router})out.push_back({cableBounds(f.pos,f.rotation,{},.96f,.72f),itemY(t)-itemSize(t).y*.5f});
+        }
+    }
+    cableOutletGeometry(&out,nullptr);
+}
+void workshopCableObstacles(std::vector<CableObstacle>& out) {
+    worldDeskCableGeometry(deliveryPos,2.1f,1.15f,.815f,0,nullptr,&out);
+    for(const auto& f:furniture) {
+        if(f.type==Desk)worldDeskCableGeometry(f.pos,2.1f,1.15f,.815f,f.rotation,nullptr,&out);
+        else if(f.type==Rack) {
+            worldRackCableGeometry(f.pos,1.05f,.76f,f.rotation,nullptr,&out);
+            for(Item t:{Switch,Router}) {
+                const float top=itemY(t)-itemSize(t).y*.5f;
+                out.push_back({cableBounds(f.pos,f.rotation,{},.96f,.72f),top-.028f,top});
+            }
+        }else if(f.type==Switch||f.type==Router) {
+            Vector3 size=itemSize(f.type);
+            out.push_back({cableBounds(f.pos,f.rotation,{0,0,RackDeviceDepthCenter},size.x,size.z),f.pos.y-size.y*.5f,f.pos.y+size.y*.5f});
+        }
+    }
+    for(int i=0;i<(int)displays.size();++i) {
+        int rot=0;for(const auto& f:furniture)if(f.type==Monitor&&f.dev==i){rot=f.rotation;break;}
+        worldMonitorCableGeometry(displays[i].pos,i<2?.86f:.76f,i<2?.79f:.815f,rot,out);
+    }
+    worldMonitorCableGeometry(PcServiceMonitor,.77f,PcServiceDesk.y,0,out);
+    cableOutletGeometry(nullptr,&out);
+}
 bool workshopPcAtBench(int dev){return pc(dev)&&pcCarryBenchDev()==dev&&!pcCarryIsHeld(dev);}
 bool workshopPcPanelOpen(int dev){return pc(dev) && dev<(int)machines.size() && machines[dev].panel;}
 bool workshopServiceCaseOpen(int dev){return workshopPcPanelOpen(dev);}
@@ -123,32 +186,83 @@ int deviceRot(int id){
     return 0;
 }
 int monitorRot(int id){ for(const auto& f:furniture)if(f.type==Monitor&&f.dev==id && id>=0)return f.rotation;return 0;}
-Vector3 deviceJack(K k,int d){
-    const auto p=gDevs[d].body; const int rot=deviceRot(d);
-    if(pc(d)){
-        if(k==K::DeviceAC)return localToWorld(p,rot,PcTowerAcOffset);
-        if(k==K::PCVideo)return localToWorld(p,rot,PcTowerVideoOffset);
-        return localToWorld(p,rot,PcTowerPowerOffset);
-    }
-    const auto& kind=gDevs[d].kind;
-    if(kind=="printer") return localToWorld(p,rot,k==K::DevicePower?Vector3{.256f,.150f,-.168f}:Vector3{-.24f,-.12f,.235f});
-    Vector3 offset = (kind=="switch"||kind=="router") ? Vector3{-.42f,.10f,.155f}
-                   : (kind=="printer")? Vector3{-.38f,0,-.37f}: Vector3{.32f,.11f,.36f};
-    if(k==K::DevicePower){offset.x+=.22f;offset.y+=.045f;}
-    // Built-in ISP and network gear are mounted directly to the wall: the service face faces into the room.
-    offset.z=std::max(offset.z,-.37f);
-    return localToWorld(p,rot,offset);
+struct ConnectorHost {
+    const char* asset=nullptr;
+    Vector3 center{},size{};
+    float yaw=0;
+};
+ConnectorHost deviceHost(int d){
+    if(!valid(d))return {};
+    const auto& dev=gDevs[d];const auto rot=deviceRot(d);
+    if(pc(d))return {machines[d].panel?"pc_open":"pc_case",dev.body,{.27f,.52f,.49f},90.f*rot};
+    if(dev.id=="sw1")return {"switch",{0,1.45f,-5.86f},{1.f,.17f,.26f},180.f};
+    if(dev.id=="r1")return {"router",{6.1f,1.48f,-5.86f},{.74f,.15f,.26f},180.f};
+    if(dev.id=="isp1")return {"router",{7.f,1.62f,-5.86f},{.34f,.22f,.22f},180.f};
+    // Highest of six actual rack server units; Ethernet terminates at the separate patch panel above.
+    if(dev.id=="srv1")return {"server",{-7.40f,.29f+5*.245f,-1.2f},{.94f,.17f,.70f},-90.f};
+    if(dev.id=="prn1")return {"printer",{6.30f,1.345f,4.30f},{.64f,.40f,.46f},0.f};
+    if(dev.kind=="switch"||dev.kind=="router")
+        return {dev.kind=="switch"?"switch":"router",dev.body,
+                itemSize(dev.kind=="switch"?Switch:Router),90.f*rot+180.f};
+    return {};
 }
-Vector3 monitorJack(K k,int id){auto* m=display(id);if(!m)return {};
-    // Measured positions in the normalized monitor mesh, scaled exactly as worldDrawMonitor.
+ConnectorHost monitorHost(int id){
+    auto* m=display(id);if(!m)return {};
     const float w=id==benchMonitorId?.77f:(id<2?.86f:.76f);
     const float top=id==benchMonitorId?PcServiceDesk.y:(id<2?.79f:.815f);
-    const float h=std::max(.50f,(m->pos.y-top)/.684f);
-    Vector3 offset=k==K::MonitorAC?Vector3{ .16f*w,-.204f*h,-.024f}
-                  :k==K::MonitorVideo?Vector3{-.10f*w,-.204f*h,-.024f}
-                  :k==K::MonitorPower?Vector3{-.395f*w,-.313f*h,.047f}:Vector3{0,0,.044f};
+    const float h=std::max(.50f,(m->pos.y-top)/.684f),dep=.24f;
+    const int rot=monitorRot(id);
+    return {"monitor",localToWorld(m->pos,rot,{0,-h*.184f,.03f-dep*.499f}),
+            {w,h,dep},90.f*rot+180.f};
+}
+Vector3 hostTurn(const ConnectorHost& host,Vector3 p){
+    const float r=host.yaw*DEG2RAD;
+    return {p.x*cosf(r)+p.z*sinf(r),p.y,-p.x*sinf(r)+p.z*cosf(r)};
+}
+Vector3 hostPoint(const ConnectorHost& host,Vector3 normalized){
+    return vadd(host.center,hostTurn(host,{normalized.x*host.size.x,normalized.y*host.size.y,normalized.z*host.size.z}));
+}
+Vector3 deviceNormal(K k,int d){
+    const auto host=deviceHost(d);
+    if(pc(d)) return hostTurn(host,{0,0,k==K::DevicePower?-1.f:1.f});
+    if(gDevs[d].kind=="printer")return {0,0,k==K::DevicePower?-1.f:1.f};
+    // Network devices are wall/rack-mounted, so accessible IEC sockets and power controls are on the front.
+    return hostTurn(host,{0,0,-1});
+}
+Vector3 deviceJack(K k,int d){
+    const auto host=deviceHost(d);
+    if(pc(d)){
+        if(k==K::DeviceAC)return localToWorld(gDevs[d].body,deviceRot(d),PcTowerAcOffset);
+        if(k==K::PCVideo)return localToWorld(gDevs[d].body,deviceRot(d),PcTowerVideoOffset);
+        return localToWorld(gDevs[d].body,deviceRot(d),PcTowerPowerOffset);
+    }
+    const auto& dev=gDevs[d];
+    if(dev.kind=="printer")return hostPoint(host,k==K::DevicePower?Vector3{.4f,.376f,-.362f}:Vector3{-.32f,-.30f,.515f});
+    if(dev.kind=="server")return hostPoint(host,k==K::DevicePower?Vector3{.41f,.20f,-.505f}:Vector3{-.37f,-.15f,-.505f});
+    if(dev.kind=="isp")return hostPoint(host,k==K::DevicePower?Vector3{-.33f,.22f,-.505f}:Vector3{.33f,-.18f,-.505f});
+    return hostPoint(host,k==K::DevicePower?Vector3{-.43f,.22f,-.505f}:Vector3{.44f,-.14f,-.505f});
+}
+Vector3 monitorJack(K k,int id){
+    auto* m=display(id);if(!m)return {};
+    const auto host=monitorHost(id);const float h=host.size.y,w=host.size.x;
+    // The HDMI input is separated from the stand mount; both inputs contact the rear panel.
+    // The screen and power LED share the exact face coordinates drawn by worldDrawMonitor.
+    if(k==K::MonitorAC)return hostPoint(host,{-.16f,-.02f,-.267f});
+    if(k==K::MonitorVideo)return hostPoint(host,{.23f,-.02f,-.267f});
+    const Vector3 offset=k==K::MonitorPower?Vector3{.40f*w,-.505f*h*.53f,.047f}:Vector3{0,0,.040f};
     return localToWorld(m->pos,monitorRot(id),offset);
 }
+}
+bool workshopConnectorHost(const CableJack& jack,const char*& asset,Vector3& center,Vector3& size,float& yaw){
+    ConnectorHost h;
+    switch(jack.kind){
+        case K::DeviceAC:case K::DevicePower:case K::PCVideo:h=deviceHost(jack.id);break;
+        case K::MonitorAC:case K::MonitorVideo:case K::MonitorPower:case K::MonitorScreen:h=monitorHost(jack.id);break;
+        default:return false;
+    }
+    if(!h.asset)return false;
+    asset=h.asset;center=h.center;size=h.size;yaw=h.yaw;
+    return true;
 }
 void workshopCableJacks(std::vector<CableJack>& v){
     v.clear(); v.reserve(outlets.size()+machines.size()*3+displays.size()*4+10);
@@ -171,11 +285,10 @@ void workshopCableJacks(std::vector<CableJack>& v){
     for(int i=0;i<(int)machines.size();++i){
         if(!valid(i)||pcCarryIsHeld(i))continue;
         const auto& m=machines[i]; const std::string label=gDevs[i].label+" · ";
-        auto rear=rotateQuarter({0,0,1},deviceRot(i));auto front=(pc(i)||gDevs[i].kind=="printer")?vmul(rear,-1):rear;
-        add(K::DeviceAC,i,deviceJack(K::DeviceAC,i),rear,label+"вход питания",m.outlet>=0,m.outlet>=0?K::Outlet:NoJack,m.outlet);
+        add(K::DeviceAC,i,deviceJack(K::DeviceAC,i),deviceNormal(K::DeviceAC,i),label+"вход питания",m.outlet>=0,m.outlet>=0?K::Outlet:NoJack,m.outlet);
         linkOutlet(m.outlet,K::DeviceAC,i);
-        add(K::DevicePower,i,deviceJack(K::DevicePower,i),front,label+"кнопка питания",m.on);
-        if(pc(i))add(K::PCVideo,i,deviceJack(K::PCVideo,i),rear,label+"HDMI OUT",m.on,pcToDisplay[i]!=-1?K::MonitorVideo:NoJack,pcToDisplay[i]);
+        add(K::DevicePower,i,deviceJack(K::DevicePower,i),deviceNormal(K::DevicePower,i),label+"кнопка питания",m.on);
+        if(pc(i))add(K::PCVideo,i,deviceJack(K::PCVideo,i),deviceNormal(K::PCVideo,i),label+"HDMI OUT",m.on,pcToDisplay[i]!=-1?K::MonitorVideo:NoJack,pcToDisplay[i]);
     }
     auto mon=[&](int id,Display& m){
         std::string who=id==benchMonitorId?"Тестовый монитор":("Монитор "+std::to_string(id+1));

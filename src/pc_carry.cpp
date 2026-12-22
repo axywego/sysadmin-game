@@ -201,7 +201,8 @@ void pcCarryDrawWorld() {
     const Vector3 p=PcServiceDesk;
     worldDrawDesk(p,2.45f,1.10f,p.y,0.f);
     DrawCube({p.x+.48f,p.y+.006f,p.z},1.20f,.014f,.92f,{27,52,48,255});
-    DrawCube({0,.16f,p.z-.51f},1.70f,.10f,.13f,{60,71,82,255});
+    // Service power distribution rail rests on the floor, supports both socket faces at .14 m.
+    DrawCube({0,.061f,p.z-.51f},1.70f,.122f,.18f,{60,71,82,255});
     worldDrawMonitor(PcServiceMonitor,.77f,p.y,0.f,workshopDisplayOnline(-2),workshopDisplayBooted(-2),workshopMonitorLight(-2),{92,180,158,255});
     for(const auto& e:docked)if(pc(e.first)&&!pcCarryIsHeld(e.first)&&!e.second.detached)workshopPcDrawTower(e.first,e.second.pos,e.second.rotation);
     if(pcCarryActive()) {

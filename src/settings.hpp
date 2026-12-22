@@ -8,6 +8,8 @@ float settingsSensitivity();
 float settingsFov();
 int settingsTargetFps();
 bool settingsVsync();
+bool settingsServiceInvertX();
+bool settingsServiceInvertY();
 void settingsLoad();
 void settingsApply();
 void settingsOpen();

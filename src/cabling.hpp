@@ -20,6 +20,8 @@ struct CableJack {
 // These adapters return an immutable snapshot for picking/rendering and
 // perform the same validated actions as the workshop's equipment controls.
 void workshopCableJacks(std::vector<CableJack>& out);
+// Actual rendered host transform for a device/monitor socket; outlets have dedicated backing housings.
+bool workshopConnectorHost(const CableJack& jack,const char*& asset,Vector3& center,Vector3& size,float& yaw);
 bool workshopCableConnect(CableJackKind a, int ai, CableJackKind b, int bi);
 bool workshopCableDisconnect(CableJackKind kind, int id);
 bool workshopCablePower(CableJackKind kind, int id);

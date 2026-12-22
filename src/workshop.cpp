@@ -12,6 +12,7 @@
 #include "app.hpp"
 #include "config.hpp"
 #include "world.hpp"
+#include "flex_cable.hpp"
 #include "settings.hpp"
 #include <rlgl.h>
 #include <iomanip>
@@ -425,7 +426,7 @@ bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true
     if (t == PC || t == Switch || t == Router) {
         std::string ident = (t == PC ? "pc" : t == Switch ? "sw" : "r") + std::to_string(gDevs.size() + 1);
         std::string label = (t == PC ? "PC-" : t == Switch ? "SW-" : "R-") + std::to_string(gDevs.size() + 1);
-        Vector3 body = t == PC ? p : localToWorld(p, rot, {0, 0, .4f});
+        Vector3 body = t == PC ? p : localToWorld(p, rot, {0, 0, RackDeviceDepthCenter});
         dev = addDevice(ident.c_str(), label.c_str(),
                         t == PC       ? "pc"
                         : t == Switch ? "switch"
@@ -441,11 +442,11 @@ bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true
         } else if (t == Switch) {
             for (int i = 0; i < 8; i++)
                 addPort(ident.c_str(), fmt("p%d", i + 1).c_str(),
-                        localToWorld(p, rot, {-.3325f + .095f * i, 0, .55f}), normal);
+                        localToWorld(body,rot,worldEthernetOffset(false,i,itemSize(t))),normal);
         } else {
             const char *ports[] = {"wan", "lan1", "lan2", "lan3"};
             for (int i = 0; i < 4; i++)
-                addPort(ident.c_str(), ports[i], localToWorld(p, rot, {-.21f + .14f * i, 0, .55f}), normal);
+                addPort(ident.c_str(), ports[i], localToWorld(body,rot,worldEthernetOffset(true,i,itemSize(t))),normal);
         }
     } else if (t == Monitor) {
         dev = (int)displays.size();
@@ -802,7 +803,6 @@ void drawTower(Vector3 p,int d,float yaw=0.f) {
         DrawCube({0,.03f,-.255f},.20f,.30f,.005f,{18,24,32,255});
         for(int i=0;i<5;i++)DrawCube({0,.15f-i*.058f,-.260f},.17f,.008f,.004f,{73,83,94,255});
     }
-    DrawCube(PcTowerPowerOffset,.011f,.014f,.004f,workshopPowerLight(d));
     // When the physical side panel is open, show the live installed parts; the service scene
     // supplies the full exploded model instead while active.
     if (machines[d].panel) {
@@ -1171,6 +1171,13 @@ void workshopDrawWorld() {
     const Vector3 eye = playerCamera().position, fwd = playerForward();
     auto visible = [&](Vector3 p, float radius) { return vdot(vsub(p, eye), fwd) >= -radius; };
 
+    // Factory floor distribution is fed from below. Each permanently placed outlet has a floor
+    // mounting box ending exactly where its socket body starts; no isolated plates in the air.
+    for (const Vector3& socket:outlets) if(socket.y>=.09f && visible(socket,.35f)) {
+        const float h=socket.y-.018f;
+        DrawCube({socket.x,h*.5f,socket.z},.17f,h,.15f,{75,83,86,255});
+        DrawCube({socket.x,.012f,socket.z},.20f,.024f,.18f,{52,61,65,255});
+    }
     if (visible(deliveryPos, 1.8f)) {
         drawDesk(deliveryPos);
 
@@ -1188,17 +1195,24 @@ void workshopDrawWorld() {
                 for(int j=0;j<8;j++)DrawCube({0,.2f+j*.22f,.42f},.86f,.03f,.04f,{70,82,94,255});
                 rlPopMatrix();
             }
+            // Horizontal steel mounting shelves carry the equipment instead of leaving it floating
+            // in front of the rack frame. Their upper planes are reported to the cable planner.
+            rlPushMatrix();rlTranslatef(f.pos.x,f.pos.y,f.pos.z);rlRotatef(yaw,0,1,0);
+            for(Item t:{Switch,Router}) {
+                const float top=itemY(t)-itemSize(t).y*.5f;
+                DrawCube({0,top-.014f,0},.96f,.028f,.72f,{66,76,82,255});
+                DrawCube({0,top-.035f,.34f},.96f,.042f,.025f,{55,66,72,255});
+            }
+            rlPopMatrix();
         } else if(f.type==PC)drawTower(f.pos,f.dev,yaw);
         else if(f.type==Monitor)drawMonitor(f.pos,workshopDisplayOnline(f.dev),workshopDisplayBooted(f.dev),workshopMonitorLight(f.dev),yaw);
         else if(f.type==Switch||f.type==Router) {
             const Vector3 size=itemSize(f.type);
-            Vector3 center=localToWorld(f.pos,f.rotation,{0,0,.4f});
+            Vector3 center=localToWorld(f.pos,f.rotation,{0,0,RackDeviceDepthCenter});
             if(!drawAsset3D(f.type==Switch?"switch":"router",center,size,yaw+180.f)) {
                 rlPushMatrix();rlTranslatef(f.pos.x,f.pos.y,f.pos.z);rlRotatef(yaw,0,1,0);
-                DrawCube({0,0,.4f},size.x,size.y,size.z,{40,49,60,255});rlPopMatrix();
+                DrawCube({0,0,RackDeviceDepthCenter},size.x,size.y,size.z,{40,49,60,255});rlPopMatrix();
             }
-            auto led=localToWorld(f.pos,f.rotation,{-size.x*.44f,.03f,.54f});
-            DrawSphereEx(led,.008f,4,8,workshopPowerLight(f.dev));
         }
         if (baseItem(f.type)) {
             // Every added modular bay includes a visibly mounted power distribution rail.
@@ -1207,7 +1221,7 @@ void workshopDrawWorld() {
             rlPushMatrix();
             rlTranslatef(f.pos.x, 0, f.pos.z);
             rlRotatef(f.rotation * 90.f, 0, 1, 0);
-            DrawCube({0, .035f, z}, width, .07f, .18f, {73, 82, 95, 255});
+            DrawCube({0,.026f,z},width,.052f,.18f,{73,82,95,255});
             rlPopMatrix();
         }
     }

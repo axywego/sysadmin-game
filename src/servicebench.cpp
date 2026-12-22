@@ -35,36 +35,67 @@ const PartShape shapes[] = {
     {PSU, {.405f, .165f, .17f}, {.255f, .158f, .29f}, {66, 76, 88, 255}},
     {NIC, {-.25f, .144f, .211f}, {.36f, .076f, .12f}, {35, 101, 74, 255}},
 };
+// Host face locations are measured from the shipped OBJ bounds and the
+// exact independent-axis drawAsset3D dimensions above. PSU front is yaw=90°.
+struct Connector {
+    int host;
+    Vector3 face, normal;
+    float width, height, housingDepth, plugDepth;
+};
 struct CableShape {
     int sku;
-    Vector3 a, b;
+    Connector a, b;
     Color color;
     const char *sa;
     const char *sb;
 };
-// Connectors lie above their receptacles; distinct endpoints are spatially separate.
 const CableShape cables[] = {
-    {ATX, {.275f, .25f, .26f}, {.185f, .13f, .065f}, {242, 185, 83, 255}, "БП: ATX", "Плата: 24 pin"},
-    {EPS, {.29f, .25f, .115f}, {-.46f, .125f, -.273f}, {126, 197, 245, 255}, "БП: EPS", "Плата: CPU 8 pin"},
+    {ATX,
+     {PSU, {.2806f, .201f, .253f}, {-1, 0, 0}, .050f, .026f, .012f, .026f},
+     {Board, {.167f, .084f, .064f}, {0, 1, 0}, .052f, .036f, .013f, .024f},
+     {242, 185, 83, 255},
+     "БП: ATX",
+     "Плата: 24 pin"},
+    {EPS,
+     {PSU, {.2806f, .201f, .173f}, {-1, 0, 0}, .044f, .026f, .012f, .024f},
+     {Board, {-.460f, .077f, -.273f}, {0, 1, 0}, .045f, .030f, .012f, .023f},
+     {126, 197, 245, 255},
+     "БП: EPS",
+     "Плата: CPU 8 pin"},
     {SATAData,
-     {.14f, .125f, .285f},
-     {.34f, .16f, -.135f},
+     {Board, {.119f, .084f, .268f}, {0, 1, 0}, .045f, .027f, .010f, .023f},
+     {SSD, {.357f, .116f, -.1229f}, {0, 0, 1}, .047f, .025f, .010f, .022f},
      {246, 118, 100, 255},
      "Плата: SATA",
      "SSD: данные"},
-    {SATAPower, {.51f, .25f, .085f}, {.485f, .16f, -.135f}, {188, 148, 245, 255}, "БП: SATA", "SSD: питание"},
+    {SATAPower,
+     {PSU, {.2806f, .201f, .093f}, {-1, 0, 0}, .050f, .026f, .012f, .025f},
+     {SSD, {.451f, .116f, -.1229f}, {0, 0, 1}, .055f, .025f, .010f, .024f},
+     {188, 148, 245, 255},
+     "БП: SATA",
+     "SSD: питание"},
     {FAN,
-     {-.08f, .125f, -.302f},
-     {-.205f, .245f, -.09f},
+     {Board, {-.071f, .084f, -.288f}, {0, 1, 0}, .035f, .026f, .009f, .019f},
+     {Cooler, {-.2042f, .226f, -.100f}, {1, 0, 0}, .038f, .027f, .010f, .020f},
      {114, 231, 141, 255},
      "Плата: CPU_FAN",
      "Кулер: вентилятор"},
 };
-constexpr float socketSize = .054f;
+// Five lanes and a low grounded clip strip on the bench directly in front of the chassis.
+constexpr float cableClipZ = .435f, cableClipTop = .034f, routeY = .087f;
+int selectedLooseSku = -1, selectedLooseEnd = -1;
 int activePc = -1;
-float azimuth = 0, elevation = .98f, distance = 1.85f;
+float azimuth = 0, elevation = 1.12f, distance = 1.85f;
+// Turntable drag: moving pointer right pulls the object right, hence the camera moves left.
+void orbitDrag(Vector2 delta, bool invertX, bool invertY) {
+    if (!std::isfinite(delta.x) || !std::isfinite(delta.y))
+        return;
+    azimuth = std::remainder(azimuth + delta.x * .006f * (invertX ? 1.f : -1.f), 2.f * PI);
+    elevation = clampf(elevation + delta.y * .004f * (invertY ? -1.f : 1.f), .35f, 1.43f);
+}
+
 std::string note;
-enum class HitKind { None, Lid, Part, Cable, Loose };
+enum class HitKind { None, Lid, Part, Cable, LooseCable, Loose };
 struct Hit {
     HitKind kind = HitKind::None;
     int sku = -1, end = -1, id = -1;
@@ -99,6 +130,49 @@ void line(Vector3 a, Vector3 b, Color c) { DrawLine3D(at(a), at(b), c); }
 void thick(Vector3 a, Vector3 b, float r, Color color) { DrawCylinderEx(at(a), at(b), r, r, 6, color); }
 bool installed(int sku) { return activePc >= 0 && workshopServicePart(activePc, sku); }
 bool endOn(int sku, int end) { return activePc >= 0 && workshopServiceCableEnd(activePc, sku, end); }
+const Connector &endpoint(const CableShape &c, int end) { return end == 0 ? c.a : c.b; }
+bool hostPresent(const CableShape &c, int end) { return installed(endpoint(c, end).host); }
+bool attached(const CableShape &c, int end) { return hostPresent(c, end) && endOn(c.sku, end); }
+bool halfAttached(const CableShape &c) { return attached(c, 0) != attached(c, 1); }
+Vector3 socketCenter(const Connector &p) {
+    return vadd(p.face, vmul(p.normal, p.housingDepth * .5f - .002f));
+}
+Vector3 plugCenter(const Connector &p) {
+    return vadd(p.face, vmul(p.normal, p.housingDepth + p.plugDepth * .5f - .006f));
+}
+Vector3 wireContact(const Connector &p) {
+    return vadd(plugCenter(p), vmul(p.normal, p.plugDepth * .5f - .002f));
+}
+Vector3 modelSize(const Connector &p, bool plug) {
+    float w = p.width * (plug ? .88f : 1.f), h = p.height * (plug ? .88f : 1.f),
+          d = plug ? p.plugDepth : p.housingDepth;
+    return p.normal.y > .5f ? Vector3{w, d, h} : Vector3{w, h, d};
+}
+Vector3 worldSize(const Connector &p, bool plug) {
+    Vector3 s = modelSize(p, plug);
+    if (std::fabs(p.normal.x) > .5f)
+        std::swap(s.x, s.z);
+    return s;
+}
+float socketYaw(const Connector &p) {
+    if (p.normal.x > .5f)
+        return 90.f;
+    if (p.normal.x < -.5f)
+        return -90.f;
+    return p.normal.z < -.5f ? 180.f : 0.f;
+}
+Vector3 loosePlugSize(int sku) {
+    const auto &c = *cable(sku);
+    return {std::max(c.a.width, c.b.width) * .88f, .022f, std::max(c.a.plugDepth, c.b.plugDepth)};
+}
+Vector3 looseCenter(int sku) {
+    auto s = loosePlugSize(sku);
+    return {-.42f + (sku - ATX) * .21f, cableClipTop + s.y * .5f, cableClipZ};
+}
+Vector3 looseContact(int sku) {
+    auto s = loosePlugSize(sku);
+    return vadd(looseCenter(sku), {0, 0, -s.z * .5f + .002f});
+}
 bool caseOpen() { return activePc >= 0 && workshopServiceCaseOpen(activePc); }
 bool safe() { return activePc >= 0 && workshopServiceCanWork(activePc); }
 void setNote(const std::string &msg) { note = msg; }
@@ -121,11 +195,21 @@ Hit pick(Ray ray) {
             }
             consider(result, ray, HitKind::Part, p.sku, -1, -1, at(center), size);
         }
-        for (const auto &c : cables)
-            for (int e = 0; e < 2; ++e) {
-                Vector3 pos = e == 0 ? c.a : c.b;
-                consider(result, ray, HitKind::Cable, c.sku, e, -1, at(pos), {socketSize, .060f, socketSize});
+        for (const auto &c : cables) {
+            for (int e = 0; e < 2; e++)
+                if (hostPresent(c, e)) {
+                    auto &p = endpoint(c, e);
+                    bool on = attached(c, e);
+                    Vector3 pos = on ? plugCenter(p) : socketCenter(p);
+                    Vector3 size = vadd(worldSize(p, on), {.012f, .014f, .012f});
+                    consider(result, ray, HitKind::Cable, c.sku, e, -1, at(pos), size);
+                }
+            if (halfAttached(c)) {
+                int free = attached(c, 0) ? 1 : 0;
+                consider(result, ray, HitKind::LooseCable, c.sku, free, -1, at(looseCenter(c.sku)),
+                         vadd(loosePlugSize(c.sku), {.014f, .014f, .014f}));
             }
+        }
     }
     for (const auto &p : parcelLooseViews()) {
         Vector3 relative = vsub(p.pos, benchCenter());
@@ -142,26 +226,16 @@ const char *partAsset(int sku) {
                           "pc_case",     "monitor",    "desk",       "rack",       "switch",     "router"};
     return sku >= 0 && sku < 18 ? keys[sku] : nullptr;
 }
-const char *connectorAsset(int sku) {
-    const char *keys[] = {"plug_atx_top", "plug_eps_top", "plug_sata_data_top", "plug_sata_power_top",
-                          "plug_fan_top"};
-    return sku >= ATX && sku <= FAN ? keys[sku - ATX] : "plug";
-}
-Vector3 connectorSize(int sku) {
-    switch (sku) {
-    case ATX:
-        return {.056f, .044f, .037f};
-    case EPS:
-        return {.046f, .044f, .041f};
-    case SATAData:
-        return {.052f, .033f, .025f};
-    case SATAPower:
-        return {.054f, .034f, .028f};
-    case FAN:
-        return {.039f, .034f, .031f};
-    default:
-        return {socketSize, .042f, socketSize};
-    }
+const char *connectorAsset(int sku, bool top, bool female) {
+    static const char *plugTop[] = {"plug_atx_top", "plug_eps_top", "plug_sata_data_top",
+                                    "plug_sata_power_top", "plug_fan_top"};
+    static const char *plugSide[] = {"plug_atx", "plug_eps", "plug_sata_data", "plug_sata_power", "plug_fan"};
+    static const char *socketTop[] = {"socket_atx_top", "socket_eps_top", "socket_sata_data_top",
+                                      "socket_sata_power_top", "socket_fan_top"};
+    static const char *socketSide[] = {"socket_atx", "socket_eps", "socket_sata_data", "socket_sata_power",
+                                       "socket_fan"};
+    int i = sku - ATX;
+    return female ? (top ? socketTop[i] : socketSide[i]) : (top ? plugTop[i] : plugSide[i]);
 }
 void drawPart(const PartShape &p) {
     const Vector3 c = p.center, s = p.size;
@@ -174,7 +248,8 @@ void drawPart(const PartShape &p) {
                 cube({flat.x + s.x * dx, flat.y, flat.z + s.z * dz}, {.012f, .008f, .012f}, socket);
         return;
     }
-    if (drawAsset3D(partAsset(p.sku), at(c), s))
+    if (p.sku == PSU ? drawAsset3D(partAsset(p.sku), at(c), {s.z, s.y, s.x}, 90)
+                     : drawAsset3D(partAsset(p.sku), at(c), s))
         return;
     cube(c, s, p.color);
     wireBox(c, s, Shade(p.color, 1.3f));
@@ -221,37 +296,147 @@ void drawPart(const PartShape &p) {
         cube(vadd(c, {-.174f, .008f, .055f}), {.036f, .065f, .025f}, caseShadow);
     }
 }
-void drawCable(const CableShape &c) {
-    const bool a = endOn(c.sku, 0), b = endOn(c.sku, 1);
-    const Vector3 size = connectorSize(c.sku);
-    auto plug = [&](Vector3 p) {
-        if (!drawAsset3D(connectorAsset(c.sku), at(p), size))
-            cube(p, size, c.color);
-        // The socket under the mouse is highlighted below; avoid a permanent
-        // neon wire box around every connector on an assembled board.
-    };
-    for (int e = 0; e < 2; e++) {
-        Vector3 p = e == 0 ? c.a : c.b;
-        bool on = e == 0 ? a : b;
-        if (on)
-            plug(p);
-        else {
-            cube(vadd(p, {0, -.015f, 0}), {size.x, .016f, size.z}, caseShadow);
-            cube(vadd(p, {0, -.006f, 0}), {size.x*.64f, .004f, size.z*.65f}, {25,31,34,255});
-        }
+void drawSocket(const CableShape &c, int end) {
+    const Connector &p = endpoint(c, end);
+    if (!hostPresent(c, end))
+        return;
+    bool top = p.normal.y > .5f;
+    float yaw = top ? 0 : socketYaw(p);
+    if (!drawAsset3D(connectorAsset(c.sku, top, true), at(socketCenter(p)), modelSize(p, false), yaw))
+        cube(socketCenter(p), worldSize(p, false), caseShadow);
+}
+void drawMatedPlug(const CableShape &c, int end) {
+    const Connector &p = endpoint(c, end);
+    bool top = p.normal.y > .5f;
+    float yaw = top ? 0 : socketYaw(p) + 180.f;
+    if (!drawAsset3D(connectorAsset(c.sku, top, false), at(plugCenter(p)), modelSize(p, true), yaw))
+        cube(plugCenter(p), worldSize(p, true), c.color);
+}
+void drawParkedPlug(const CableShape &c) {
+    Vector3 pos = looseCenter(c.sku), size = loosePlugSize(c.sku);
+    if (!drawAsset3D(connectorAsset(c.sku, false, false), at(pos), size))
+        cube(pos, size, c.color);
+    // Colored clip tab identifies the lead even though real plug material stays dark.
+    cube({pos.x, cableClipTop + .003f, cableClipZ + .034f}, {.058f, .006f, .013f}, c.color);
+    if (selectedLooseSku == c.sku)
+        wireBox(pos, vadd(size, {.012f, .012f, .012f}), NC_GREEN);
+}
+void addPoint(std::vector<Vector3> &p, Vector3 x) {
+    if (p.empty() || vlen(vsub(p.back(), x)) > .001f)
+        p.push_back(x);
+}
+void startRoute(std::vector<Vector3> &path, const Connector &p) {
+    addPoint(path, wireContact(p));
+    addPoint(path, vadd(wireContact(p), vmul(p.normal, .012f)));
+}
+void endRoute(std::vector<Vector3> &path, const Connector &p) {
+    addPoint(path, vadd(wireContact(p), vmul(p.normal, .012f)));
+    addPoint(path, wireContact(p));
+}
+std::vector<Vector3> attachedRoute(const CableShape &c) {
+    std::vector<Vector3> p;
+    startRoute(p, c.a);
+    // The PCB top is y=.077. A raised cable raceway at x=.228 has y=.078,
+    // rear retaining strip at z=-.323, drive gap guide at z=-.080.
+    switch (c.sku) {
+    case ATX:
+        addPoint(p, {.208f, routeY, .253f});
+        addPoint(p, {.208f, routeY, .064f});
+        addPoint(p, {.181f, routeY, .064f});
+        break;
+    case EPS:
+        addPoint(p, {.223f, routeY, .173f});
+        addPoint(p, {.223f, routeY, -.323f});
+        addPoint(p, {-.46f, routeY, -.323f});
+        addPoint(p, {-.46f, routeY, -.299f});
+        break;
+    case SATAData:
+        addPoint(p, {.238f, routeY, .268f});
+        addPoint(p, {.238f, routeY, -.079f});
+        addPoint(p, {.357f, routeY, -.079f});
+        break;
+    case SATAPower:
+        addPoint(p, {.252f, routeY, .093f});
+        addPoint(p, {.252f, routeY, -.067f});
+        addPoint(p, {.451f, routeY, -.067f});
+        break;
+    case FAN:
+        addPoint(p, {-.133f, routeY, -.288f});
+        addPoint(p, {-.133f, routeY, -.10f});
+        break;
     }
+    endRoute(p, c.b);
+    return p;
+}
+std::vector<Vector3> parkedRoute(const CableShape &c, int live) {
+    const Connector &port = endpoint(c, live);
+    std::vector<Vector3> p;
+    startRoute(p, port);
+    float lane = .208f + (c.sku - ATX) * .010f;
+    lane = std::min(lane, .25f);
+    if (port.host == PSU) {
+        addPoint(p, {lane, routeY, port.face.z});
+    } else if (port.host == SSD) {
+        addPoint(p, {port.face.x, routeY, -.079f});
+        addPoint(p, {lane, routeY, -.079f});
+    } else if (port.host == Cooler) {
+        addPoint(p, {-.133f, routeY, -.10f});
+        addPoint(p, {-.133f, routeY, -.323f});
+        addPoint(p, {lane, routeY, -.323f});
+    } else if (port.face.z < -.20f) {
+        addPoint(p, {port.face.x, routeY, -.323f});
+        addPoint(p, {lane, routeY, -.323f});
+    } else {
+        addPoint(p, {lane, routeY, port.face.z});
+    }
+    // Drape over the supported front chassis lip, then descend onto the clip strip.
+    addPoint(p, {lane, routeY, .313f});
+    addPoint(p, {lane, .263f, .348f});
+    addPoint(p, {lane, .265f, .365f});
+    addPoint(p, {lane, .145f, .393f});
+    addPoint(p, {lane, cableClipTop + .008f, .407f});
+    Vector3 end = looseContact(c.sku);
+    addPoint(p, {end.x, cableClipTop + .008f, .407f});
+    addPoint(p, end);
+    return p;
+}
+void drawWireSupports() {
+    // Actual molded raceways resting on the chassis, providing visible support for all low runs.
+    const Color support{55, 66, 74, 255};
+    cube({.228f, .054f, 0}, {.072f, .048f, .67f}, support);
+    cube({-.14f, .052f, -.323f}, {.76f, .052f, .027f}, support);
+    cube({.355f, .051f, -.079f}, {.255f, .054f, .045f}, support);
+    // Small cable retaining fingers are physically attached to the ducts.
+    for (float z : {-.29f, -.12f, .09f, .25f})
+        cube({.228f, .079f, z}, {.072f, .008f, .014f}, caseMetal);
+    for (float x : {-.40f, -.17f, .08f})
+        cube({x, .078f, -.323f}, {.015f, .008f, .027f}, caseMetal);
+    if (installed(Board))
+        cube({-.133f, .080f, -.19f}, {.024f, .012f, .018f}, caseMetal);
+    // Low parking clips on the actual ESD workbench surface, not suspended jacks.
+    cube({0, cableClipTop * .5f, cableClipZ}, {1.07f, cableClipTop, .080f}, support);
+    for (const auto &c : cables) {
+        auto p = looseCenter(c.sku);
+        cube({p.x, .030f, cableClipZ}, {.078f, .006f, .064f}, caseShadow);
+        cube({p.x, .038f, cableClipZ + .035f}, {.060f, .007f, .012f}, c.color);
+    }
+}
+void drawCable(const CableShape &c) {
+    for (int e = 0; e < 2; e++)
+        if (hostPresent(c, e)) {
+            drawSocket(c, e);
+            if (attached(c, e))
+                drawMatedPlug(c, e);
+        }
+    bool a = attached(c, 0), b = attached(c, 1);
     if (!a && !b)
         return;
-    Vector3 x = c.a, z = c.b;
-    if (!a)
-        x = vadd(x, {-.045f, .045f, 0});
-    if (!b)
-        z = vadd(z, {.045f, .045f, 0});
-    // Shared flexible insulated cable with actual upward plug exits and board clearance.
-    drawFlexCable(at(vadd(x, {0, size.y * .35f, 0})), {0, 1, 0}, at(vadd(z, {0, size.y * .35f, 0})),
-                  {0, 1, 0}, FlexCableKind::Internal, c.color, origin().y + .10f, false);
+    std::vector<Vector3> route = a && b ? attachedRoute(c) : parkedRoute(c, a ? 0 : 1);
+    for (auto &v : route)
+        v = at(v);
+    drawFlexCableWaypoints(route, FlexCableKind::Internal, c.color, origin().y + .025f);
     if (a != b)
-        plug(a ? z : x);
+        drawParkedPlug(c);
 }
 
 bool trayPoint(Ray ray, Vector3 &world) {
@@ -273,6 +458,9 @@ bool trayPoint(Ray ray, Vector3 &world) {
     if (std::fabs(chassis.x) < caseW * .5f + size.x * .5f + .025f &&
         std::fabs(chassis.z) < caseD * .5f + size.z * .5f + .025f)
         return false;
+    if (std::fabs(chassis.x) < .54f + size.x * .5f &&
+        std::fabs(chassis.z - cableClipZ) < .045f + size.z * .5f)
+        return false;
     // Fixed bench monitor stand occupies left-rear portion of the countertop.
     if (std::fabs(l.x + .65f) < .28f && std::fabs(l.z + .21f) < .18f)
         return false;
@@ -292,19 +480,23 @@ std::string hoverName(const Hit &h) {
     if (h.kind == HitKind::Cable) {
         auto *c = cable(h.sku);
         return std::string(partName[h.sku]) + " / " + (h.end == 0 ? c->sa : c->sb) +
-               (endOn(h.sku, h.end) ? " / отключить" : " / подключить");
+               (attached(*c, h.end) ? " / отключить" : " / подключить");
     }
+    if (h.kind == HitKind::LooseCable)
+        return std::string(partName[h.sku]) + " / свободный штекер на клипсе" +
+               (selectedLooseSku == h.sku ? " / отпустить" : " / взять");
     if (h.kind == HitKind::Loose && h.sku >= 0 && h.sku <= 11)
         return std::string(partName[h.sku]) + " / взять со стола";
     if (h.kind == HitKind::Loose)
         return "Предмет на верстаке / взять";
     return "Наведите курсор на крышку, деталь или разъём.";
 }
+void clearLooseSelection() { selectedLooseSku = selectedLooseEnd = -1; }
 void interact(const Hit &h, Ray ray) {
     int held = parcelHeldSku();
     if (h.kind == HitKind::Loose) {
-        if (held >= 0) {
-            setNote("Руки заняты. Положите предмет на свободную часть верстака.");
+        if (held >= 0 || selectedLooseSku >= 0) {
+            setNote("Освободите руки: положите предмет или отпустите штекер.");
             return;
         }
         setNote(parcelPickLoose(h.id) ? "Предмет взят. Наведите его на совместимое место."
@@ -312,10 +504,13 @@ void interact(const Hit &h, Ray ray) {
         return;
     }
     if (h.kind == HitKind::None) {
+        if (selectedLooseSku >= 0) {
+            setNote("Подведите выбранный конец к его свободному разъёму или нажмите Esc.");
+            return;
+        }
         Vector3 p;
         if (held >= 0 && trayPoint(ray, p)) {
-            setNote(parcelDropHeldAt(p) ? "Предмет положен на верстак."
-                                        : "Место занято или предмет не удалось положить.");
+            setNote(parcelDropHeldAt(p) ? "Предмет положен на верстак." : "Место занято.");
             return;
         }
         setNote(held >= 0 ? "Щёлкните по подходящему гнезду или свободной поверхности сбоку."
@@ -327,21 +522,54 @@ void interact(const Hit &h, Ray ray) {
         return;
     }
     if (h.kind == HitKind::Lid) {
-        if (held >= 0) {
-            setNote("Освободите руки, прежде чем работать с крышкой.");
+        if (held >= 0 || selectedLooseSku >= 0) {
+            setNote("Освободите руки перед работой с крышкой.");
             return;
         }
         bool open = caseOpen();
+        if (open) {
+            for (auto &c : cables)
+                if (halfAttached(c)) {
+                    setNote("Сначала подключите свободные концы или полностью снимите кабели с клипс.");
+                    return;
+                }
+        }
         setNote(workshopServiceSetCase(activePc, !open)
                     ? (open ? "Корпус закрыт." : "Крышка снята, детали доступны.")
-                    : "Нельзя изменить крышку: проверьте кабели и питание.");
+                    : "Нельзя изменить крышку: проверьте питание.");
         return;
     }
     if (!caseOpen()) {
         setNote("Сначала снимите боковую крышку.");
         return;
     }
+    if (h.kind == HitKind::LooseCable) {
+        if (held >= 0) {
+            setNote("Освободите руки, чтобы взять свободный штекер.");
+            return;
+        }
+        if (selectedLooseSku == h.sku && selectedLooseEnd == h.end) {
+            clearLooseSelection();
+            setNote("Штекер оставлен на клипсе.");
+            return;
+        }
+        if (selectedLooseSku >= 0) {
+            setNote("Сначала отпустите предыдущий штекер (Esc). ");
+            return;
+        }
+        auto *c = cable(h.sku);
+        if (!c || !halfAttached(*c) || attached(*c, h.end))
+            return;
+        selectedLooseSku = h.sku;
+        selectedLooseEnd = h.end;
+        setNote("Свободный конец выбран. Щёлкните по соответствующему гнезду.");
+        return;
+    }
     if (h.kind == HitKind::Part) {
+        if (selectedLooseSku >= 0) {
+            setNote("Сначала отпустите или подключите свободный конец кабеля.");
+            return;
+        }
         if (installed(h.sku)) {
             if (held >= 0) {
                 setNote("Освободите руки перед снятием детали.");
@@ -362,14 +590,17 @@ void interact(const Hit &h, Ray ray) {
         return;
     }
     if (h.kind == HitKind::Cable) {
-        bool connected = endOn(h.sku, h.end), other = endOn(h.sku, 1 - h.end);
+        const CableShape *c = cable(h.sku);
+        if (!c || !hostPresent(*c, h.end))
+            return;
+        bool connected = attached(*c, h.end), other = attached(*c, 1 - h.end);
         if (connected) {
-            if (held >= 0) {
-                setNote("Освободите руки, чтобы отсоединить разъём.");
+            if (held >= 0 || selectedLooseSku >= 0) {
+                setNote("Освободите руки перед отсоединением разъёма.");
                 return;
             }
             if (workshopServiceSetCableEnd(activePc, h.sku, h.end, false))
-                setNote(other ? "Один конец отсоединён. Второй остался в гнезде."
+                setNote(other ? "Один конец отсоединён и уложен на клипсу. Второй остался подключён."
                               : "Кабель снят полностью и находится в руках.");
             else
                 setNote("Нельзя отсоединить кабель в текущем состоянии.");
@@ -378,19 +609,26 @@ void interact(const Hit &h, Ray ray) {
                 setNote("Возьмите соответствующий кабель в руки.");
                 return;
             }
-            if (other && held >= 0) {
-                setNote("Освободите руки для подключения свободного конца.");
+            if (other && (held >= 0 || selectedLooseSku != h.sku || selectedLooseEnd != h.end)) {
+                setNote("Сначала возьмите соответствующий свободный штекер на передней клипсе.");
                 return;
             }
-            if (workshopServiceSetCableEnd(activePc, h.sku, h.end, true))
+            if (!other && selectedLooseSku >= 0) {
+                setNote("Отпустите свободный штекер (Esc).");
+                return;
+            }
+            if (workshopServiceSetCableEnd(activePc, h.sku, h.end, true)) {
+                clearLooseSelection();
                 setNote(other ? "Оба конца подключены, цепь замкнута."
-                              : "Первый конец подключён. Подсоедините второй разъём.");
-            else
-                setNote("Не хватает совместимых установленных деталей или выбран неверный кабель.");
+                              : "Первый конец подключён. Возьмите второй штекер на клипсе.");
+            } else
+                setNote("Не хватает совместимого установленного компонента или выбран неверный кабель.");
         }
     }
 }
+
 void leave() {
+    clearLooseSelection();
     activePc = -1;
     hover = {};
     note.clear();
@@ -405,8 +643,9 @@ bool serviceOpen(int pc) {
         hypotf(gPlayer.feet.x - benchCenter().x, gPlayer.feet.z - benchCenter().z) > 3.f)
         return false;
     activePc = pc;
+    clearLooseSelection();
     azimuth = 0;
-    elevation = .98f;
+    elevation = 1.12f;
     distance = 1.85f;
     hover = {};
     note = "Снимите крышку щелчком. ПК должен быть выключен и обесточен.";
@@ -414,6 +653,7 @@ bool serviceOpen(int pc) {
     return true;
 }
 void serviceReset() {
+    clearLooseSelection();
     activePc = -1;
     hover = {};
     note.clear();
@@ -432,14 +672,21 @@ Camera3D serviceCamera() {
 void serviceUpdate(float) {
     if (!serviceActive())
         return;
-    if (!workshopPcAtBench(activePc) || IsKeyPressed(KEY_ESCAPE)) {
+    if (!workshopPcAtBench(activePc)) {
+        leave();
+        return;
+    }
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        if (selectedLooseSku >= 0) {
+            clearLooseSelection();
+            setNote("Свободный штекер оставлен на клипсе.");
+            return;
+        }
         leave();
         return;
     }
     if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
-        Vector2 delta = GetMouseDelta();
-        azimuth += delta.x * .006f;
-        elevation = clampf(elevation + delta.y * .004f, .35f, 1.43f);
+        orbitDrag(GetMouseDelta(), settingsServiceInvertX(), settingsServiceInvertY());
     }
     distance = clampf(distance - GetMouseWheelMove() * .13f, .87f, 2.4f);
     Ray ray = GetScreenToWorldRay(GetMousePosition(), serviceCamera());
@@ -462,6 +709,7 @@ void serviceDrawWorld() {
     if (caseOpen()) {
         for (const auto &p : shapes)
             drawPart(p);
+        drawWireSupports();
         for (const auto &c : cables)
             drawCable(c);
         if (!drawAsset3D("bench_lid_upright", at(lidCenter(true)), lidSize(true))) {
@@ -484,7 +732,8 @@ void serviceDrawWorld() {
     bool matching = false;
     if (hover.kind != HitKind::None) {
         matching = (hover.kind == HitKind::Part && held == hover.sku && !installed(hover.sku)) ||
-                   (hover.kind == HitKind::Cable && held == hover.sku && !endOn(hover.sku, hover.end));
+                   (hover.kind == HitKind::Cable && !endOn(hover.sku, hover.end) &&
+                    (held == hover.sku || (selectedLooseSku == hover.sku && selectedLooseEnd == hover.end)));
         Color c = matching ? NC_GREEN : NC_AMBER;
         DrawCubeWiresV(hover.pos, vadd(hover.size, {.018f, .018f, .018f}), c);
         if (matching) {
@@ -493,6 +742,10 @@ void serviceDrawWorld() {
                 const auto *p = shape(hover.sku);
                 s = p->size;
                 q = at(p->center);
+            } else if (hover.kind == HitKind::Cable) {
+                const auto &pin = endpoint(*cable(hover.sku), hover.end);
+                s = worldSize(pin, true);
+                q = at(plugCenter(pin));
             }
             DrawCubeV(q, s, {c.r, c.g, c.b, 72});
         }
@@ -516,7 +769,8 @@ void serviceDrawWorld() {
                 }
                 if (!shown)
                     DrawCubeV(q, s, {c.r, c.g, c.b, 100});
-                if (!shown) DrawCubeWiresV(q, s, c);
+                if (!shown)
+                    DrawCubeWiresV(q, s, c);
             }
         }
     }
@@ -532,17 +786,19 @@ void serviceDrawHud() {
             safe() ? "ПК обесточен — обслуживание доступно" : "Остановите питание перед обслуживанием", 30,
             61, safe() ? NC_GREEN : NC_RED);
     int held = parcelHeldSku();
-    std::string hand = held >= 0 ? (held <= 11 ? partName[held] : "Предмет") : "Пусто";
+    std::string hand = selectedLooseSku >= 0 ? std::string("Штекер: ") + partName[selectedLooseSku]
+                       : held >= 0           ? (held <= 11 ? partName[held] : "Предмет")
+                                             : "Пусто";
     float hw = std::min(w - 32.f, 330.f);
     DrawRectangleRec({w - hw - 16, 16, hw, 70}, {8, 14, 23, 226});
     DrawStr(gFontReg, 16, "В руках", w - hw - 3, 26, NC_DIM);
-    DrawStr(gFontBold, 20, hand, w - hw - 3, 48, held >= 0 ? NC_CYAN : NC_DIM);
+    DrawStr(gFontBold, 20, hand, w - hw - 3, 48, (held >= 0 || selectedLooseSku >= 0) ? NC_CYAN : NC_DIM);
     if (caseOpen() && w >= 1200) {
         DrawRectangleRec({16, 109, 225, 155}, {8, 14, 23, 215});
         DrawStr(gFontBold, 16, "Кабели / состояние", 28, 118, NC_WHITE);
         for (int i = 0; i < 5; i++) {
             auto &c = cables[i];
-            int n = int(endOn(c.sku, 0)) + int(endOn(c.sku, 1));
+            int n = int(attached(c, 0)) + int(attached(c, 1));
             float y = 144.f + i * 21.f;
             DrawRectangle(29, (int)y + 4, 10, 10, c.color);
             DrawStr(gFontReg, 14, partName[c.sku], 46, y, NC_DIM);
@@ -576,9 +832,27 @@ Vector3 servicePartTarget(int sku) {
 }
 Vector3 serviceCableTarget(int sku, int end) {
     auto *c = cable(sku);
-    return c ? at(end == 0 ? c->a : c->b) : origin();
+    if (!c || end < 0 || end > 1)
+        return origin();
+    const auto &p = endpoint(*c, end);
+    return at(attached(*c, end) ? plugCenter(p) : socketCenter(p));
+}
+Vector3 serviceLooseCableTarget(int sku, int end) {
+    return cable(sku) && end >= 0 && end < 2 ? at(looseCenter(sku)) : origin();
 }
 Vector3 serviceLidTarget() { return at(lidCenter(caseOpen())); }
+std::vector<ServiceMountProbe> serviceMountProbes() {
+    std::vector<ServiceMountProbe> out;
+    for (auto &c : cables)
+        for (int e = 0; e < 2; e++) {
+            const auto &p = endpoint(c, e);
+            const auto *host = shape(p.host);
+            float yaw = p.host == PSU ? 90.f : 0.f;
+            Vector3 size = p.host == PSU ? Vector3{host->size.z, host->size.y, host->size.x} : host->size;
+            out.push_back({partAsset(p.host), host->center, size, p.face, p.normal, yaw, c.sku, e});
+        }
+    return out;
+}
 int serviceTests() {
     int failures = 0;
     auto check = [&](bool ok, const char *why) {
@@ -586,26 +860,83 @@ int serviceTests() {
         if (!ok)
             failures++;
     };
-    for (const auto &c : cables) {
-        Vector3 a = at(c.a), b = at(c.b);
+    const float priorAz = azimuth, priorEl = elevation;
+    auto sampleOrbit = [&](bool invertX, bool invertY) {
+        azimuth = 0;
+        elevation = 1.12f;
+        const auto before = serviceCamera();
+        orbitDrag({80, 45}, invertX, invertY);
+        const auto after = serviceCamera();
+        return vsub(after.position, before.position);
+    };
+    const auto normal = sampleOrbit(false, false), invertedX = sampleOrbit(true, false),
+               invertedY = sampleOrbit(false, true), invertedBoth = sampleOrbit(true, true);
+    check(normal.x < -.1f && normal.y > 0,
+          "default rightward drag moves camera left, vertical motion retained");
+    check(invertedX.x > .1f && fabsf(invertedX.y - normal.y) < .0001f,
+          "invert X reverses only horizontal orbital camera direction");
+    check(invertedY.x < -.1f && invertedY.y < 0 && invertedBoth.x > .1f &&
+              fabsf(invertedBoth.y - invertedY.y) < .0001f,
+          "invert Y reverses only vertical orbital camera direction");
+    orbitDrag({0, 10000}, false, false);
+    check(elevation <= 1.43f, "orbit elevation clamp prevents camera flip");
+    azimuth = priorAz;
+    elevation = priorEl;
+    bool allTargetsDistinct = true, hostGeometry = true, seated = true, clear = true, parked = true;
+    auto inBox = [](Vector3 p, BoundingBox b, float margin) {
+        return p.x >= b.min.x - margin && p.x <= b.max.x + margin && p.y >= b.min.y - margin &&
+               p.y <= b.max.y + margin && p.z >= b.min.z - margin && p.z <= b.max.z + margin;
+    };
+    const auto overlap = [](BoundingBox a, BoundingBox b) {
+        return a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y &&
+               a.min.z < b.max.z && a.max.z > b.min.z;
+    };
+    for (auto &c : cables) {
+        Vector3 a = at(plugCenter(c.a)), b = at(plugCenter(c.b));
         Ray ra{vadd(a, {0, .5f, 0}), {0, -1, 0}}, rb{vadd(b, {0, .5f, 0}), {0, -1, 0}};
-        bool distinct = GetRayCollisionBox(ra, bounds(a, {socketSize, .06f, socketSize})).hit &&
-                        GetRayCollisionBox(rb, bounds(b, {socketSize, .06f, socketSize})).hit &&
-                        !GetRayCollisionBox(ra, bounds(b, {socketSize, .06f, socketSize})).hit &&
-                        !GetRayCollisionBox(rb, bounds(a, {socketSize, .06f, socketSize})).hit;
-        check(distinct, c.sa);
-    }
-    bool allTargetsDistinct = true;
-    for (const auto &a : cables)
-        for (const auto &b : cables)
-            for (int i = 0; i < 2; i++)
-                for (int j = 0; j < 2; j++)
-                    if (a.sku != b.sku || i != j) {
-                        Vector3 x = i ? a.b : a.a, y = j ? b.b : b.a;
-                        if (std::fabs(x.x - y.x) < socketSize && std::fabs(x.z - y.z) < socketSize)
-                            allTargetsDistinct = false;
+        check(GetRayCollisionBox(ra, bounds(a, worldSize(c.a, true))).hit &&
+                  GetRayCollisionBox(rb, bounds(b, worldSize(c.b, true))).hit &&
+                  !GetRayCollisionBox(ra, bounds(b, worldSize(c.b, true))).hit &&
+                  !GetRayCollisionBox(rb, bounds(a, worldSize(c.a, true))).hit,
+              c.sa);
+        for (int e = 0; e < 2; e++) {
+            auto &pin = endpoint(c, e);
+            auto *host = shape(pin.host);
+            hostGeometry &= host && inBox(pin.face, bounds(host->center, host->size), .006f);
+            seated &= overlap(bounds(socketCenter(pin), worldSize(pin, false)),
+                              bounds(plugCenter(pin), worldSize(pin, true)));
+            for (auto &other : cables)
+                for (int oe = 0; oe < 2; oe++)
+                    if (c.sku != other.sku || e != oe) {
+                        auto &q = endpoint(other, oe);
+                        allTargetsDistinct &= !overlap(bounds(plugCenter(pin), worldSize(pin, true)),
+                                                       bounds(plugCenter(q), worldSize(q, true)));
                     }
-    check(allTargetsDistinct, "all ten electrical connector endpoints have distinct hit boxes");
+            auto path = parkedRoute(c, e);
+            parked &= vlen(vsub(path.back(), looseContact(c.sku))) < .0001f &&
+                      std::fabs(looseCenter(c.sku).y - loosePlugSize(c.sku).y * .5f - cableClipTop) < .0001f;
+        }
+        auto path = attachedRoute(c);
+        // Interior routing segments may meet their own plug, but do not pass through raised parts.
+        for (size_t i = 2; i + 2 < path.size(); i++) {
+            Vector3 a0 = path[i - 1], b0 = path[i];
+            float l = vlen(vsub(b0, a0));
+            if (l < .001f)
+                continue;
+            Ray ray{a0, vmul(vsub(b0, a0), 1 / l)};
+            for (const auto &part : shapes)
+                if (part.sku != Board) {
+                    auto hit = GetRayCollisionBox(ray, bounds(part.center, part.size));
+                    if (hit.hit && hit.distance > 0 && hit.distance < l - .002f)
+                        clear = false;
+                }
+        }
+    }
+    check(allTargetsDistinct, "all ten electrical connector endpoints have distinct actual hit boxes");
+    check(hostGeometry, "every connector face touches its actual host component bounds");
+    check(seated, "plugs overlap socket collar by insertion depth instead of floating above it");
+    check(clear, "installed internal lead routes avoid raised component bodies");
+    check(parked, "each half-connected loose plug rests on the clip surface and route meets its real tail");
     Vector3 o = origin(), drop{};
     Ray tray{vadd(o, {-1.18f, 1, .34f}), {0, -1, 0}}, chassis{vadd(o, {0, 1, 0}), {0, -1, 0}};
     check(trayPoint(tray, drop) && !trayPoint(chassis, drop),
@@ -649,12 +980,32 @@ int serviceTests() {
         check(endOn(FAN, 0) && !endOn(FAN, 1) && parcelHeldSku() < 0,
               "first end consumes held cable, second remains unattached");
         click(serviceCableTarget(FAN, 1));
-        check(endOn(FAN, 0) && endOn(FAN, 1), "second end completes electrical cable connection");
+        check(!endOn(FAN, 1), "empty socket cannot magically reconnect parked plug");
+        Hit parkedHit = click(serviceLooseCableTarget(FAN, 1));
+        check(parkedHit.kind == HitKind::LooseCable && selectedLooseSku == FAN && selectedLooseEnd == 1,
+              "actual parked plug picked from clip");
+        click(serviceCableTarget(FAN, 1));
+        check(endOn(FAN, 0) && endOn(FAN, 1) && selectedLooseSku < 0,
+              "second end completes electrical cable connection after selecting physical plug");
         Hit ram = click(servicePartTarget(RAM));
         check(ram.kind == HitKind::Part && ram.sku == RAM && !installed(RAM) && parcelHeldSku() == RAM,
               "actual RAM ray hit removes physical component");
         click(servicePartTarget(RAM));
         check(installed(RAM) && parcelHeldSku() < 0, "empty socket ray hit installs corresponding held RAM");
+        click(serviceCableTarget(SATAData, 1));
+        click(serviceCableTarget(SATAPower, 1));
+        click(servicePartTarget(SSD));
+        Hit missing = pick(vertical(serviceCableTarget(SATAData, 1)));
+        check(!installed(SSD) && parcelHeldSku() == SSD && missing.kind != HitKind::Cable,
+              "removed SSD has no floating selectable jack");
+        click(servicePartTarget(SSD));
+        check(installed(SSD) && parcelHeldSku() < 0, "SSD restored to actual socket");
+        click(serviceLooseCableTarget(SATAData, 1));
+        click(serviceCableTarget(SATAData, 1));
+        click(serviceLooseCableTarget(SATAPower, 1));
+        click(serviceCableTarget(SATAPower, 1));
+        check(endOn(SATAData, 1) && endOn(SATAPower, 1),
+              "parked SATA ends reconnect only after SSD is installed");
         click(serviceLidTarget());
         check(!caseOpen(), "click detached lid closes case");
     }

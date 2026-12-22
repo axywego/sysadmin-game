@@ -33,6 +33,8 @@ struct Settings {
     int fps = 3;
     bool fullscreen = false;
     bool vsync = false;
+    bool serviceInvertX = false;
+    bool serviceInvertY = false;
     std::array<int, N> keys = defaultKeys;
 };
 Settings current;
@@ -76,9 +78,10 @@ std::string keyName(int k) {
     }
 }
 void encode(std::ostream &out, const Settings &s) {
-    out << "settings_version 2\n"
+    out << "settings_version 3\n"
         << std::setprecision(8) << "sensitivity " << s.sensitivity << "\nfov " << s.fov << "\nresolution "
-        << s.resolution << "\nfps " << s.fps << "\nfullscreen " << s.fullscreen << "\nvsync " << s.vsync << '\n';
+        << s.resolution << "\nfps " << s.fps << "\nfullscreen " << s.fullscreen << "\nvsync " << s.vsync << '\n'
+        << "service_invert_x " << s.serviceInvertX << "\nservice_invert_y " << s.serviceInvertY << '\n';
     out << "keys";
     for (int k : s.keys)
         out << ' ' << k;
@@ -111,7 +114,11 @@ Settings decode(std::istream &in) {
         else if (name == "vsync" && row >> n && (n == 0 || n == 1)) {
             s.vsync = n != 0;
             hasVsync = true;
-        } else if (name == "keys") {
+        } else if (name == "service_invert_x" && row >> n && (n == 0 || n == 1))
+            s.serviceInvertX = n != 0;
+        else if (name == "service_invert_y" && row >> n && (n == 0 || n == 1))
+            s.serviceInvertY = n != 0;
+        else if (name == "keys") {
             std::array<int, N> candidate{};
             bool valid = true;
             for (int i = 0; i < N; ++i) {
@@ -300,8 +307,18 @@ float settingsSensitivity() {
 float settingsFov() {
     return current.fov;
 }
-int settingsTargetFps() { return fpsValues[current.fps]; }
-bool settingsVsync() { return current.vsync; }
+int settingsTargetFps() {
+    return fpsValues[current.fps];
+}
+bool settingsVsync() {
+    return current.vsync;
+}
+bool settingsServiceInvertX() {
+    return current.serviceInvertX;
+}
+bool settingsServiceInvertY() {
+    return current.serviceInvertY;
+}
 void settingsLoad() {
     std::ifstream in(configPath);
     current = decode(in);
@@ -397,9 +414,18 @@ void settingsUpdate() {
             current.fov = clampf(current.fov + 5, 60, 100);
             save();
         }
-        if (l.click(294, 354, 260, 36)) {
+        if (l.click(694, 336, 182, 32)) {
+            current.serviceInvertX = !current.serviceInvertX;
+            save();
+        }
+        if (l.click(694, 382, 182, 32)) {
+            current.serviceInvertY = !current.serviceInvertY;
+            save();
+        }
+        if (l.click(294, 448, 260, 36)) {
             current.sensitivity = SENS;
             current.fov = 80;
+            current.serviceInvertX = current.serviceInvertY = false;
             save();
         }
     } else if (page == 1) {
@@ -485,8 +511,12 @@ void settingsDraw() {
         l.box(364, 281, 440, 14, {39, 54, 69, 255});
         DrawRectangleRounded(l.r(364, 281, 440 * (current.fov - 60) / 40, 14), .3f, 5, NC_CYAN);
         l.label(fmt("%.0f град.", current.fov), 552, 307, 14, NC_DIM);
-        l.button("Сбросить параметры", 294, 354, 260, 36);
-        l.label("Изменения применяются сразу.", 294, 414, 15, NC_DIM);
+        l.label("Верстак: инверсия X (горизонталь)", 294, 344, 16);
+        l.button(current.serviceInvertX ? "Вкл" : "Выкл", 694, 336, 182, 32, current.serviceInvertX);
+        l.label("Верстак: инверсия Y (вертикаль)", 294, 390, 16);
+        l.button(current.serviceInvertY ? "Вкл" : "Выкл", 694, 382, 182, 32, current.serviceInvertY);
+        l.label("Только вращение камеры верстака удержанием ПКМ.", 294, 425, 13, NC_DIM);
+        l.button("Сбросить параметры", 294, 448, 260, 36);
     } else if (page == 1) {
         for (int i = 0; i < N; i++) {
             l.label(actionNames[i], 294, 123.f + 30.f * static_cast<float>(i), 16);
@@ -564,6 +594,18 @@ int settingsTests() {
     std::stringstream explicit60("settings_version 2\nfps 1\nvsync 1\n");
     d = decode(explicit60);
     check(d.fps == 1 && d.vsync, "preserve intentional explicit v2 60/VSync");
+    check(!d.serviceInvertX && !d.serviceInvertY, "old settings inherit corrected service camera direction");
+    std::stringstream xOnly("settings_version 3\nservice_invert_x 1\nservice_invert_y 0\n");
+    auto sx = decode(xOnly);
+    std::stringstream yOnly("settings_version 3\nservice_invert_x 0\nservice_invert_y 1\n");
+    auto sy = decode(yOnly);
+    check(sx.serviceInvertX && !sx.serviceInvertY && !sy.serviceInvertX && sy.serviceInvertY,
+          "service camera axes are independently persisted");
+    std::stringstream badInvert("service_invert_x 42\nservice_invert_y -1\n");
+    auto invalidInvert = decode(badInvert);
+    check(!invalidInvert.serviceInvertX && !invalidInvert.serviceInvertY, "invalid inversion flags rejected safely");
+    s.serviceInvertX = true;
+    s.serviceInvertY = true;
     Settings before = current;
     current = Settings{};
     check(!bind(0, KEY_S) && !bind(0, KEY_H) && !bind(0, KEY_ESCAPE) && bind(0, KEY_UP) &&
@@ -585,8 +627,9 @@ int settingsTests() {
     current = Settings{};
     settingsLoad();
     check(current.keys == s.keys && current.fullscreen == s.fullscreen && current.fps == s.fps &&
-              fabsf(current.sensitivity - s.sensitivity) < .00001f,
-          "save/load from isolated settings file");
+              fabsf(current.sensitivity - s.sensitivity) < .00001f && settingsServiceInvertX() &&
+              settingsServiceInvertY(),
+          "save/load from isolated settings file including service orbit directions");
     std::filesystem::remove(file, ec);
     check(!ec, "isolated settings file cleanup");
     configPath = beforePath;

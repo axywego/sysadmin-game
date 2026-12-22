@@ -1,3 +1,5 @@
+#include "plug_visibility.hpp"
+#include "pc_carry.hpp"
 // player.cpp — камера от первого лица, движение, коллизии и выбор цели под прицелом.
 #include "player.hpp"
 #include "settings.hpp"
@@ -71,26 +73,29 @@ void playerUpdate(float dt, bool allowLook, bool allowMove) {
     gPlayer.bobAmp += ((moving ? 1.0f : 0.0f) - gPlayer.bobAmp) * std::min(1.0f, dt * 8.0f);
 }
 
-// Выбор порта под прицелом: по экранному расстоянию от центра (так целиться сильно удобнее).
+// Ray-pick the real RJ45 face or its seated boot. An old constant pixel
+// magnet could connect through the rear of a device and up to 30 cm away.
 int pickHover(const Camera3D& cam, Vector3 fwd) {
-    const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
-    const Vector2 c = {W * 0.5f, H * 0.5f};
-    float thresh = std::max(30.0f, 38.0f * (H / 720.0f));
-    float best = thresh * thresh;
-    int bestIdx = -1;
-    for (int i = 0; i < (int)gPorts.size(); i++) {
-        const Port& p = gPorts[i];
-        if (p.dev < 0 || p.parent >= 0) continue;
-        Vector3 rel = vsub(p.pos, cam.position);
-        float d = vlen(rel);
-        if (d > REACH) continue;
-        if (vdot(rel, fwd) < 0.25f) continue;
-        Vector2 sp = GetWorldToScreen(p.pos, cam);
-        float dx = sp.x - c.x, dy = sp.y - c.y;
-        float dsq = dx * dx + dy * dy;
-        if (dsq < best) { best = dsq; bestIdx = i; }
+    const float len=vlen(fwd);if(len<.001f)return -1;
+    const Ray ray{cam.position,vmul(fwd,1.f/len)};
+    float closest=2.40f;int result=-1;
+    for(int i=0;i<static_cast<int>(gPorts.size());++i){
+        const auto& p=gPorts[i]; if(p.dev<0||p.parent>=0||pcCarryIsHeld(p.dev))continue;
+        const Vector3 toward=vsub(p.pos,cam.position);
+        if(vdot(toward,ray.direction)<=.02f||vdot(toward,toward)>2.45f*2.45f)continue;
+        if(vdot(vsub(cam.position,p.pos),p.normal)<.004f)continue;
+        const bool frontZ=std::fabs(p.normal.z)>.7f;
+        const bool occupied=p.link>=0;
+        const float thickness=occupied?.059f:.019f;
+        const Vector3 c=vadd(p.pos,vmul(p.normal,thickness*.45f));
+        const float w=.025f,h=.020f, d=thickness*.55f;
+        const Vector3 half={frontZ?w:d,h,frontZ?d:w};
+        const auto hit=GetRayCollisionBox(ray,{vsub(c,half),vadd(c,half)});
+        if(hit.hit&&hit.distance<closest&&!plugSightBlocked(cam.position,hit.point)){
+            closest=hit.distance;result=i;
+        }
     }
-    return bestIdx;
+    return result;
 }
 
 // Устройство под прицелом для окна F / консоли ноутбука: либо устройство порта под прицелом,

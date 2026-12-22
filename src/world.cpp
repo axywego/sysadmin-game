@@ -1,3 +1,4 @@
+#include "plug_visibility.hpp"
 #include "player.hpp"
 #include "ui.hpp"
 // world.cpp — сборка сцены и вся 3D-отрисовка офиса (комната, мебель, железо, порты, кабели).
@@ -45,8 +46,61 @@ void worldDrawMonitor(Vector3 panel, float width, float topY, float yaw, bool po
             DrawCube({-sw*.42f+w*.5f,sh*.25f-i*sh*.15f,faceZ+.006f},w,.011f,.003f,Shade(ink,(i%2)?.75f:1.f));
         }
     }
-    DrawCube({width*.40f,-sh*.53f,faceZ+.009f},.018f,.010f,.006f,light);
+    (void)light; // physical power lamp is owned by cablingDrawWorld.
     rlPopMatrix();
+}
+
+Vector3 worldEthernetOffset(bool router,int portIndex,Vector3 size) {
+    // Measured model bounds, normalized authored socket origins and 180 degree asset yaw.
+    // Physical numbering follows the visible left-to-right row seen from the service aisle.
+    const float mx=router?.195f-.14f*portIndex:.349f-.107f*portIndex;
+    const float x=-mx*size.x/(router?.96f:1.f);
+    const float y=(router?(-.01f-.0275f)/.935f:-.025f/.92f)*size.y;
+    return {x,y,size.z*.5f+.003f};
+}
+namespace {
+Vector3 quarter(Vector3 v,int r) {
+    switch((r%4+4)%4){case 1:return {v.z,v.y,-v.x};case 2:return {-v.x,v.y,-v.z};case 3:return {-v.z,v.y,v.x};default:return v;}
+}
+AABB2 localBounds(Vector3 root,Vector3 offset,Vector3 size,int rot=0) {
+    const Vector3 p=vadd(root,quarter(offset,rot));
+    if(rot%2)std::swap(size.x,size.z);
+    return {p.x-size.x*.5f,p.z-size.z*.5f,p.x+size.x*.5f,p.z+size.z*.5f};
+}
+void addSupport(std::vector<CableSupport>* out,Vector3 root,Vector3 offset,Vector3 size,int rot,float top) {
+    if(out)out->push_back({localBounds(root,offset,size,rot),top});
+}
+void addObstacle(std::vector<CableObstacle>* out,Vector3 root,Vector3 offset,Vector3 size,int rot,float bottom,float top) {
+    if(out)out->push_back({localBounds(root,offset,size,rot),bottom,top});
+}
+}
+void worldDeskCableGeometry(Vector3 p,float w,float dep,float h,int r,std::vector<CableSupport>* supports,std::vector<CableObstacle>* obstacles) {
+    addSupport(supports,p,{}, {w,0,dep},r,h);
+    // Authored tabletop, 4 metal legs with rubber feet and side/back apron; no phantom solid desk volume.
+    addObstacle(obstacles,p,{}, {w,0,dep},r,h*.875f,h);
+    for(float x:{-.40f,.40f})for(float z:{-.38f,.38f}) {
+        addObstacle(obstacles,p,{x*w,0,z*dep},{w*.075f,0,dep*.075f},r,h*.05f,h*.89f);
+        addObstacle(obstacles,p,{x*w,0,z*dep},{w*.14f,0,dep*.14f},r,0,h*.07f);
+    }
+    addObstacle(obstacles,p,{0,0,.375f*dep},{w*.79f,0,dep*.045f},r,h*.37f,h*.85f);
+}
+void worldRackCableGeometry(Vector3 p,float w,float dep,int r,std::vector<CableSupport>* supports,std::vector<CableObstacle>* obstacles) {
+    addSupport(supports,p,{}, {w,0,dep},r,2.f);
+    addSupport(supports,p,{}, {w*.84f,0,dep*.98f},r,.32f);
+    for(float x:{-.46f,.46f}) {
+        addObstacle(obstacles,p,{x*w,0,-.03f*dep},{w*.08f,0,dep*.90f},r,.12f,1.88f);
+        addObstacle(obstacles,p,{x*w,0,.43f*dep},{w*.065f,0,dep*.07f},r,.08f,1.92f);
+    }
+    addObstacle(obstacles,p,{0,0,-.465f*dep},{w*.84f,0,dep*.03f},r,.1f,1.9f);
+    addObstacle(obstacles,p,{}, {w,0,dep},r,0,.14f);
+    addObstacle(obstacles,p,{}, {w,0,dep},r,1.86f,2.f);
+}
+void worldMonitorCableGeometry(Vector3 p,float w,float tabletop,int r,std::vector<CableObstacle>& obstacles) {
+    const float h=std::max(.50f,(p.y-tabletop)/.684f), dep=.24f;
+    const float mz=.030f-dep*.499f;
+    addObstacle(&obstacles,p,{0,0,mz+.405f*dep},{w*.98f,0,dep*.15f},r,p.y-h*.324f,p.y+h*.316f);
+    addObstacle(&obstacles,p,{0,0,mz+.02f*dep},{w*.12f,0,dep*.12f},r,tabletop+h*.08f,p.y-h*.28f);
+    addObstacle(&obstacles,p,{0,0,mz-.05f*dep},{w*.58f,0,dep*.9f},r,tabletop,tabletop+h*.105f);
 }
 
 namespace {
@@ -242,20 +296,23 @@ void drawWindow(float sx) {
 
 void drawServerRack() {
     if(drawAsset3D("rack",{-7.42f,1.f,-1.2f},{1.10f,2.f,.78f},-90.f)) {
-        for(int i=0;i<7;i++) {
+        for(int i=0;i<6;i++) {
             float y=.29f+i*.245f;
             if(!drawAsset3D("server",{-7.40f,y,-1.2f},{.94f,.17f,.70f},-90.f))
                 DrawCube({-7.40f,y,-1.2f},.70f,.17f,.94f,{46,52,64,255});
-            DrawCube({-7.035f,y+.028f,-1.53f},.009f,.018f,.025f,workshopPowerLight(findDevice("srv1")));
         }
+        // Upper patch panel supports the two authoritative Ethernet jacks and routes leads down its front rails.
+        DrawCube({-7.06f,1.76f,-1.2f},.12f,.09f,.95f,{40,48,55,255});
+        DrawCube({-7.41f,1.695f,-1.2f},.76f,.04f,1.0f,{66,76,82,255});
+        for(float z:{-1.70f,-.70f})DrawCube({-7.00f,.98f,z},.038f,1.80f,.034f,{64,75,82,255});
         return;
     }
     drawBoxShaded({-7.42f, 1.0f, -1.2f}, {0.78f, 2.0f, 1.1f}, {26, 29, 37, 255});
     DrawCube({-7.022f, 1.0f, -1.2f}, 0.03f, 1.92f, 1.04f, {38, 43, 54, 255});
     DrawCube({-7.0f, 1.0f, -1.685f}, 0.03f, 1.92f, 0.03f, {72, 82, 100, 255});
     DrawCube({-7.0f, 1.0f, -0.715f}, 0.03f, 1.92f, 0.03f, {72, 82, 100, 255});
-    for (int r = 0; r < 8; r++) {
-        float y = 0.25f + r * 0.21f;
+    for (int r = 0; r < 6; r++) {
+        float y = .29f + r * .245f;
         DrawCube({-7.0f, y, -1.2f}, 0.025f, 0.16f, 0.92f,
                  (r % 2) ? Color{46, 52, 64, 255} : Color{40, 46, 58, 255});
         DrawCube({-6.982f, y, -0.98f}, 0.012f, 0.045f, 0.42f, {20, 23, 30, 255});
@@ -268,25 +325,33 @@ void drawServerRack() {
             DrawCube({-6.978f, y + 0.035f, -1.48f + k * 0.09f}, 0.012f, 0.022f, 0.022f, lc);
         }
     }
-    // патч-панель наверху
-    DrawCube({-6.998f, 1.915f, -1.2f}, 0.03f, 0.09f, 1.0f, {22, 26, 34, 255});
-    DrawCube({-6.98f, 1.955f, -1.2f}, 0.012f, 0.012f, 0.96f, {90, 100, 120, 255});
+    // Preserve the same mounted patch chassis / contact plane even if rack OBJ is missing.
+    DrawCube({-7.06f,1.76f,-1.2f},.12f,.09f,.95f,{40,48,55,255});
+    DrawCube({-7.41f,1.695f,-1.2f},.76f,.04f,1.f,{66,76,82,255});
 }
 
+void drawWallEquipmentShelf(Vector3 p,Vector3 size) {
+    const float top=p.y-size.y*.5f,w=size.x+.10f,front=p.z+size.z*.5f+.045f;
+    DrawCube({p.x,top-.020f,(-5.985f+front)*.5f},w,.04f,front+5.985f,{72,84,86,255});
+    for(float x:{p.x-w*.36f,p.x+w*.36f}) {
+        DrawCube({x,top-.12f,-5.965f},.036f,.20f,.032f,{59,70,74,255});
+        DrawCube({x,top-.053f,(-5.965f+front)*.5f},.036f,.052f,front+5.965f,{59,70,74,255});
+    }
+}
 void drawSwitch() {
+    drawWallEquipmentShelf(StaticSwitchCenter,StaticSwitchSize);
     if(!drawAsset3D("switch",{0,1.45f,-5.86f},{1.f,.17f,.26f},180.f))
         drawBoxShaded({0,1.45f,-5.86f},{1.f,.17f,.26f},{28,33,42,255});
-    DrawCube({-.43f,1.49f,-5.715f},.020f,.012f,.008f,workshopPowerLight(findDevice("sw1")));
 }
 void drawRouter() {
+    drawWallEquipmentShelf(StaticRouterCenter,StaticRouterSize);
     if(!drawAsset3D("router",{6.1f,1.48f,-5.86f},{.74f,.15f,.26f},180.f))
         drawBoxShaded({6.1f,1.48f,-5.86f},{.74f,.15f,.26f},{30,34,44,255});
-    DrawCube({5.78f,1.50f,-5.715f},.02f,.012f,.008f,workshopPowerLight(findDevice("r1")));
 }
 void drawIsp() {
+    drawWallEquipmentShelf(StaticIspCenter,StaticIspSize);
     if(!drawAsset3D("router",{7.f,1.62f,-5.86f},{.34f,.22f,.22f},180.f))
         drawBoxShaded({7.f,1.62f,-5.86f},{.34f,.22f,.22f},{34,38,48,255});
-    DrawCube({6.9f,1.70f,-5.738f},.017f,.012f,.008f,workshopPowerLight(findDevice("isp1")));
 }
 void drawPrinter() {
     drawBoxShaded({6.35f, 0.545f, 4.3f}, {1.0f, 1.09f, 0.7f}, {58, 64, 78, 255});
@@ -299,7 +364,6 @@ void drawPrinter() {
         DrawCube({6.3f, 1.552f, 4.3f}, 0.44f, 0.012f, 0.30f, {238, 240, 244, 255});
         DrawCube({6.58f, 1.465f, 4.064f}, 0.05f, 0.018f, 0.012f, workshopBooted(findDevice("prn1")) ? NC_GREEN : Shade(NC_DIM,.4f));
     }
-    DrawCube({6.556f,1.495f,4.132f},.031f,.020f,.006f,workshopPowerLight(findDevice("prn1")));
     DrawCube({6.3f, 1.19f, 4.075f}, 0.56f, 0.03f, 0.03f, {150, 156, 168, 255});
 }
 
@@ -458,6 +522,7 @@ void drawCables3D() {
 
 // ═══════════════════════════ СБОРКА СЦЕНЫ ═══════════════════════════
 void buildScene() {
+    resetPlugVisibility();
     pcCarryReset();
     resetTopology();
     gColliders.clear();
@@ -474,35 +539,33 @@ void buildScene() {
 
     addDevice("sw1", "SW-1", "switch", {0.0f, 1.88f, -5.80f}, {70, 190, 255, 255});
     for (int i = 0; i < 8; i++) {
-        float x = -0.3325f + i * 0.095f;
-        addPort("sw1", fmt("p%d", i + 1).c_str(), {x, 1.43f, -5.708f}, {0, 0, 1});
+        addPort("sw1",fmt("p%d",i+1).c_str(),vadd(StaticSwitchCenter,worldEthernetOffset(false,i,StaticSwitchSize)),{0,0,1});
     }
 
     addDevice("r1", "R-1", "router", {6.1f, 2.35f, -5.82f}, {181, 140, 255, 255});
     const char* rnames[4] = {"wan", "lan1", "lan2", "lan3"};
     for (int i = 0; i < 4; i++) {
-        float x = 6.1f - 0.21f + i * 0.14f;
-        addPort("r1", rnames[i], {x, 1.455f, -5.708f}, {0, 0, 1});
+        addPort("r1",rnames[i],vadd(StaticRouterCenter,worldEthernetOffset(true,i,StaticRouterSize)),{0,0,1});
     }
 
     addDevice("srv1", "SRV-1", "server", {-6.95f, 2.44f, -1.2f}, {255, 194, 71, 255});
-    addPort("srv1", "eth0", {-6.979f, 1.90f, -1.38f}, {1, 0, 0});
-    addPort("srv1", "eth1", {-6.979f, 1.90f, -1.02f}, {1, 0, 0});
+    addPort("srv1", "eth0", {-6.997f,1.76f,-1.38f}, {1, 0, 0});
+    addPort("srv1", "eth1", {-6.997f,1.76f,-1.02f}, {1, 0, 0});
 
     addDevice("prn1", "PRN-1", "printer", {6.3f, 1.84f, 4.3f}, {255, 107, 181, 255});
     addPort("prn1", "eth0", {6.50f,1.27f,4.535f}, {0, 0, 1});
 
     addDevice("isp1", "ISP", "isp", {7.0f, 2.10f, -5.82f}, {120, 214, 170, 255});
-    addPort("isp1", "eth0", {7.0f, 1.53f, -5.706f}, {0, 0, 1});
+    addPort("isp1","eth0",vadd(StaticIspCenter,worldEthernetOffset(true,0,StaticIspSize)),{0,0,1});
 
     // якоря корпусов (по ним тоже ловится устройство под прицелом)
     gDevs[findDevice("pc1")].body  = {-3.42f, 1.05f, -3.55f};
     gDevs[findDevice("pc2")].body  = { 3.42f, 1.05f, -3.55f};
-    gDevs[findDevice("sw1")].body  = { 0.0f, 1.45f, -5.82f};
-    gDevs[findDevice("r1")].body   = { 6.1f, 1.48f, -5.82f};
+    gDevs[findDevice("sw1")].body  = StaticSwitchCenter;
+    gDevs[findDevice("r1")].body   = StaticRouterCenter;
     gDevs[findDevice("srv1")].body = {-7.3f, 1.2f, -1.2f};
     gDevs[findDevice("prn1")].body = { 6.30f, 1.345f, 4.3f};
-    gDevs[findDevice("isp1")].body = { 7.0f, 1.62f, -5.86f};
+    gDevs[findDevice("isp1")].body = StaticIspCenter;
 
     // --- имена устройств и IP-план ---
     // LAN 192.168.10.0/24  (PC-1, PC-2, PRN-1, шлюз R-1.lan1, DHCP-пул .100–.199)
@@ -614,4 +677,81 @@ void drawWorld(float time, int hover, int pending) {
         auto cam=playerCamera();auto f=playerForward();Vector3 pos={cam.position.x+f.x*.48f,cam.position.y-.29f+f.y*.27f,cam.position.z+f.z*.48f};
         drawAsset3D("laptop",pos,{.39f,.23f,.27f},180.f-gPlayer.yaw*RAD2DEG);
     }
+}
+
+namespace {
+void staticWallShelfGeometry(Vector3 p,Vector3 size,std::vector<CableSupport>* supports,std::vector<CableObstacle>* obstacles) {
+    const float top=p.y-size.y*.5f,w=size.x+.10f,front=p.z+size.z*.5f+.045f;
+    const AABB2 b{p.x-w*.5f,-5.985f,p.x+w*.5f,front};
+    if(supports)supports->push_back({b,top});
+    if(obstacles){
+        obstacles->push_back({b,top-.04f,top});
+        // Solid gear chassis only, not the free air below the shelf.
+        obstacles->push_back({localBounds(p,{},size),p.y-size.y*.5f,p.y+size.y*.5f});
+    }
+}
+}
+void worldCableSupports(std::vector<CableSupport>& out) {
+    out.clear();
+    out.push_back({{-ROOM_HX,-ROOM_HZ,ROOM_HX,ROOM_HZ},0.f});
+    worldDeskCableGeometry({-4.3f,0,-3.7f},2.7f,1.18f,.79f,0,&out,nullptr);
+    worldDeskCableGeometry({ 4.3f,0,-3.7f},2.7f,1.18f,.79f,0,&out,nullptr);
+    worldDeskCableGeometry(PcServiceDesk,2.45f,1.10f,PcServiceDesk.y,0,&out,nullptr);
+    out.push_back({{5.82f,3.92f,6.88f,4.68f},1.145f}); // printer cabinet top
+    worldRackCableGeometry({-7.42f,0,-1.2f},1.10f,.78f,1,&out,nullptr);
+    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.715f}); // patch panel shelf
+    for(int i=0;i<6;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f+.085f});
+    staticWallShelfGeometry(StaticSwitchCenter,StaticSwitchSize,&out,nullptr);
+    staticWallShelfGeometry(StaticRouterCenter,StaticRouterSize,&out,nullptr);
+    staticWallShelfGeometry(StaticIspCenter,StaticIspSize,&out,nullptr);
+    workshopCableSupports(out);
+}
+void worldCableObstacles(std::vector<CableObstacle>& out) {
+    out.clear();
+    worldDeskCableGeometry({-4.3f,0,-3.7f},2.7f,1.18f,.79f,0,nullptr,&out);
+    worldDeskCableGeometry({ 4.3f,0,-3.7f},2.7f,1.18f,.79f,0,nullptr,&out);
+    worldDeskCableGeometry(PcServiceDesk,2.45f,1.10f,PcServiceDesk.y,0,nullptr,&out);
+    worldRackCableGeometry({-7.42f,0,-1.2f},1.10f,.78f,1,nullptr,&out);
+    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.675f,1.715f});
+    out.push_back({{-7.12f,-1.675f,-7.f,-.725f},1.715f,1.805f});
+    for(int i=0;i<6;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f-.085f,.29f+i*.245f+.085f});
+    out.push_back({{5.85f,3.95f,6.85f,4.65f},0.f,1.09f});
+    out.push_back({{5.82f,3.92f,6.88f,4.68f},1.095f,1.145f});
+    out.push_back({{5.98f,4.07f,6.62f,4.53f},1.145f,1.545f});
+    for(float x:{-4.3f,4.3f}) {
+        out.push_back({{x-.32f,-2.90f,x+.32f,-2.20f},0.f,.11f});
+        out.push_back({{x-.32f,-2.90f,x+.32f,-2.20f},.44f,1.15f});
+    }
+    out.push_back({{6.92f,-5.48f,7.48f,-4.92f},0.f,.35f});
+    staticWallShelfGeometry(StaticSwitchCenter,StaticSwitchSize,nullptr,&out);
+    staticWallShelfGeometry(StaticRouterCenter,StaticRouterSize,nullptr,&out);
+    staticWallShelfGeometry(StaticIspCenter,StaticIspSize,nullptr,&out);
+    // Real case body follows carry/docking state, independent of old furniture seed records.
+    for(int d=0;d<(int)gDevs.size();++d) if(gDevs[d].kind=="pc"&&!pcCarryIsHeld(d)) {
+        const Vector3 p=gDevs[d].body;
+        out.push_back({localBounds(p,{}, {.27f,.52f,.49f},pcCarryRotation(d)),p.y-.26f,p.y+.26f});
+    }
+    workshopCableObstacles(out);
+}
+int worldCableGeometryTests() {
+    int errors=0;auto check=[&](bool ok,const char* msg){std::printf("%s support: %s\n",ok?"PASS":"FAIL",msg);if(!ok)++errors;};
+    buildScene(); std::vector<CableSupport> surfaces; std::vector<CableObstacle> obstacles;
+    worldCableSupports(surfaces); worldCableObstacles(obstacles);
+    auto on=[&](float x,float z,float y){return std::any_of(surfaces.begin(),surfaces.end(),[&](const CableSupport& v){return std::abs(v.topY-y)<.002f && x>=v.bounds.x0 && x<=v.bounds.x1 && z>=v.bounds.z0 && z<=v.bounds.z1;});};
+    check(on(-4.3f,-3.7f,.79f)&&on(4.3f,-3.7f,.79f)&&on(0,-4.25f,PcServiceDesk.y),"desk and bench surfaces use rendered tabletop heights");
+    check(on(StaticSwitchCenter.x,StaticSwitchCenter.z,StaticSwitchCenter.y-StaticSwitchSize.y*.5f),"wall switch shelf physically supports housing");
+    check(on(0,0,0)&&on(6.35f,4.3f,1.145f),"floor and printer stand present");
+    bool caseCovered=false;Vector3 pcBody=gDevs[findDevice("pc1")].body;
+    for(const auto& b:obstacles)if(pcBody.x>=b.bounds.x0&&pcBody.x<=b.bounds.x1&&pcBody.z>=b.bounds.z0&&pcBody.z<=b.bounds.z1&&std::abs(b.topY-pcBody.y-.26f)<.002f)caseCovered=true;
+    check(caseCovered,"solid case obstacle uses current physical position");
+    const int sw=findPort("sw1","p1"),r=findPort("r1","wan"),isp=findPort("isp1","eth0"),srv=findPort("srv1","eth0");
+    check(sw>=0&&r>=0&&isp>=0&&vlen(vsub(gPorts[sw].pos,vadd(StaticSwitchCenter,worldEthernetOffset(false,0,StaticSwitchSize))))<.001f&&vlen(vsub(gPorts[r].pos,vadd(StaticRouterCenter,worldEthernetOffset(true,0,StaticRouterSize))))<.001f,"gear jacks follow measured model face");
+    check(srv>=0&&std::abs(gPorts[srv].pos.y-1.76f)<.001f&&on(-7.10f,-1.38f,1.715f),"rack Ethernet jacks mount on patch panel above real shelf");
+    check(workshopRead("workshop_object 15 -10 -3.6 1 -1")&&workshopRead("workshop_object 16 -10 -3.6 1 0"),"rotated rack and switch loaded");
+    worldCableSupports(surfaces); const int placed=(int)gDevs.size()-1;
+    if(placed>=0&&gDevs[placed].kind=="switch") {
+        const Vector3 p=gDevs[placed].body;const int pi=findDevPortByName(placed,"p1");
+        check(on(p.x,p.z,1.315f)&&pi>=0&&vlen(vsub(gPorts[pi].pos,vadd(p,quarter(worldEthernetOffset(false,0,{1,.17f,.27f}),1))))<.001f,"rotated dynamic equipment has actual shelf and face-locked jacks");
+    } else check(false,"rotated dynamic equipment exists");
+    buildScene();return errors;
 }

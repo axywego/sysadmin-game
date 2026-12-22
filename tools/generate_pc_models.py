@@ -362,6 +362,29 @@ def plug(name, rows, columns, mat='graphite', top=False):
     s.save()
 
 
+def female_socket(name, rows, columns, top=False):
+    s=Scene(name)
+    def p(v):return (v[0],v[2],-v[1]) if top else v
+    def d(v):return (v[0],v[2],v[1]) if top else v
+    def b(c,size,m,bev=0):box(s,p(c),d(size),m,bev)
+    # Flanged base and four raised walls; the open face has separate dark wells
+    # with contacts recessed beneath the lip instead of a generic floating cap.
+    b((0,0,-.31),(.98,.88,.22),'charcoal',.018)
+    b((0,0,-.08),(.81,.66,.28),'black',.012)
+    for x in (-.43,.43):b((x,0,.16),(.12,.79,.51),'graphite',.01)
+    for y in (-.34,.34):b((0,y,.16),(.91,.10,.51),'graphite',.01)
+    for i in range(columns):
+        x=-.35+(i+.5)*.70/columns
+        for j in range(rows):
+            y=-.26+(j+.5)*.52/rows
+            b((x,y,.22),(.54/columns,.39/rows,.06),'vent')
+            b((x,y,.26),(.18/columns,.13/rows,.035),'gold')
+        if i+1<columns:b((x+.35/columns,0,.14),(.025,.55,.42),'plastic')
+    if rows>1:b((0,0,.14),(.70,.025,.42),'plastic')
+    for x in (-.45,.45):b((x,.36,-.16),(.09,.06,.12),'silver')
+    s.save()
+
+
 def generate():
     tower('pc_case',False); tower('pc_open',True); lid('pc_lid','x')
     bench_case(); lid('bench_lid_flat','y'); lid('bench_lid_upright','z')
@@ -370,6 +393,8 @@ def generate():
     plug('plug_sata_data',1,7);plug('plug_sata_power',1,9);plug('plug_fan',1,4,'plastic')
     for k,r,c,m in [('atx',2,12,'graphite'),('eps',2,4,'graphite'),('sata_data',1,7,'graphite'),('sata_power',1,9,'graphite'),('fan',1,4,'plastic')]:
         plug('plug_'+k+'_top',r,c,m,True)
+        female_socket('socket_'+k,r,c,False)
+        female_socket('socket_'+k+'_top',r,c,True)
 
 
 if __name__=='__main__':

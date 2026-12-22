@@ -1,3 +1,4 @@
+#include "plug_visibility.hpp"
 #include "flex_cable.hpp"
 // Headless regression suite for the original office plus the workshop modules.
 #include "core.hpp"
@@ -411,7 +412,7 @@ int runSelfTests() {
     const int legacy = runLegacyTests();
     const int network = networkExtraTests();
     const int hardware = workshopTests();
-    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+(physicalPersistenceTests()+flexCableTests());
+    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+(physicalPersistenceTests()+flexCableTests()+plugVisibilityTests()+worldCableGeometryTests());
     const int freeform = freeformSaveTests();
     const int settings = settingsTests();
     const int apps = uiLogicTests();

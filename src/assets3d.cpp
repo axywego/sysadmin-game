@@ -55,6 +55,19 @@ bool drawAsset3D(const char* key,Vector3 c,Vector3 size,float yaw,Color tint){
     shift=Vector3RotateByAxisAngle(shift,{0,1,0},yaw*DEG2RAD);
     DrawModelEx(a->model,Vector3Subtract(c,shift),{0,1,0},yaw,s,tint);return true;
 }
+float asset3DSurfaceRay(const char* key,Vector3 c,Vector3 size,float yaw,Ray ray){
+    Art* a=resolve(key); if(!a)return -1.f;
+    Vector3 scale=Vector3Divide(size,a->extent),shift=Vector3RotateByAxisAngle(Vector3Multiply(a->center,scale),{0,1,0},yaw*DEG2RAD);
+    Vector3 translation=Vector3Subtract(c,shift);
+    Matrix transform=MatrixMultiply(MatrixMultiply(MatrixScale(scale.x,scale.y,scale.z),MatrixRotateY(yaw*DEG2RAD)),MatrixTranslate(translation.x,translation.y,translation.z));
+    float nearest=100000.f;
+    for(int i=0;i<a->model.meshCount;++i){
+        auto hit=GetRayCollisionMesh(ray,a->model.meshes[i],transform);
+        if(hit.hit && hit.distance>=0.f && hit.distance<nearest)nearest=hit.distance;
+    }
+    return nearest<99999.f?nearest:-1.f;
+}
+int runCableContactQA();
 void unloadAssets3D(){
     for(auto& e:catalog){Art& a=e.second;
         if(a.model.meshCount<1)continue;
@@ -87,7 +100,7 @@ int runArtAcceptance(const char* galleryPath) {
         "pc_open", "plant", "plug", "plug_ac", "plug_atx", "plug_atx_top", "plug_eps",
         "plug_eps_top", "plug_eth", "plug_fan", "plug_fan_top", "plug_hdmi", "plug_iec", "plug_sata_data",
         "plug_sata_data_top", "plug_sata_power", "plug_sata_power_top", "printer", "psu", "rack", "ram",
-        "router", "runner", "server", "socket", "ssd", "switch", "whiteboard"};
+        "receptacle_iec", "receptacle_hdmi", "router", "runner", "server", "socket", "socket_atx", "socket_atx_top", "socket_eps", "socket_eps_top", "socket_fan", "socket_fan_top", "socket_sata_data", "socket_sata_data_top", "socket_sata_power", "socket_sata_power_top", "ssd", "switch", "whiteboard"};
     int loaded=0;size_t triangles=0;
     for(auto key:required){auto* a=resolve(key);bool valid=a&&a->model.meshCount>0&&a->triangles>=8;
         if(a)for(int j=0;j<a->model.meshCount;++j){const auto& m=a->model.meshes[j];valid&=m.vertices&&m.normals&&m.texcoords&&m.vboId;}
@@ -133,6 +146,7 @@ int runArtAcceptance(const char* galleryPath) {
             DrawText(examples[i].title,x+1,y+174,17,{223,231,219,255});}
         EndTextureMode();Image im=LoadImageFromTexture(page.texture);ImageFlipVertical(&im);ok&=ExportImage(im,galleryPath);UnloadImage(im);UnloadRenderTexture(page);
     }
+    ok &= runCableContactQA()==0;
     std::printf("ART catalog=%zu mandatory=%d gallery_renders=%zu source_triangles=%zu status=%s\n",catalog.size(),loaded,tiles.size(),triangles,ok?"PASS":"FAIL");
     for(auto t:tiles)UnloadRenderTexture(t);unloadAssets3D();CloseWindow();return ok?0:1;
 }

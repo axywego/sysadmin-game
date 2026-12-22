@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(SysAdminGame VERSION 0.8.0 LANGUAGES C CXX)
+project(SysAdminGame VERSION 0.8.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +28,7 @@ endif()
 file(GLOB extra_sources CONFIGURE_DEPENDS
     "src/workshop*.cpp" "src/settings*.cpp" "src/*_tests.cpp")
 add_executable(sao
-    main.cpp src/assets3d.cpp src/flex_cable.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
+    main.cpp src/plug_visibility.cpp src/assets3d.cpp src/flex_cable.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
     src/network.cpp src/cli.cpp src/config.cpp src/tickets.cpp
     src/world.cpp src/player.cpp src/app.cpp src/ui.cpp src/laptop.cpp src/selftest.cpp
     ${extra_sources}

@@ -66,8 +66,8 @@ def monitor(s):
     s.box((0,-.49,.05),(.52,.02,.82),"rubber",bevel=.006)
     # Back sockets that complement the physical simulation indicators.
     s.box((-.16,-.02,-.31),(.10,.055,.024),"black")
-    s.box((.10,-.02,-.31),(.14,.055,.024),"black")
-    s.box((.10,-.02,-.292),(.115,.023,.009),"steel")
+    s.box((.23,-.02,-.31),(.14,.055,.024),"black")
+    s.box((.23,-.02,-.292),(.115,.023,.009),"steel")
 
 
 def port(s,x,y,z,width=.11,height=.3):

@@ -10,6 +10,19 @@
         for (const auto& j:all) if (j.kind==kind&&j.id==id) return j;
         return CableJack{};
     };
+    // Actual world draw, same fixed camera on the actual jack before/after Cut.
+    // Two presented frames avoid a stale backbuffer in hidden GLFW on Windows.
+    auto jackMacro = [&](const CableJack& j,const char* file){
+        if(screenshots.empty()||j.kind==K::None)return;
+        Vector3 flat={j.normal.x,0,j.normal.z};float l=vlen(flat);if(l<.05f)return;flat=vmul(flat,1.f/l);
+        Vector3 side{-flat.z,0,flat.x};const auto eye=vadd(j.pos,vadd(vmul(flat,.30f),vadd(vmul(side,.12f),{0,.065f,0})));
+        Camera3D camera={eye,j.pos,{0,1,0},43,CAMERA_PERSPECTIVE};
+        for(int n=0;n<2;++n){
+            BeginDrawing();ClearBackground({18,22,28,255});BeginMode3D(camera);
+            drawWorld((float)gTime,-1,-1);parcelsDrawWorld();cablingDrawWorld();EndMode3D();EndDrawing();
+        }
+        capture(file);
+    };
     auto wired = [&](K kind,int id) { return jack(kind,id).linkedKind!=K::None; };
     auto closePanel = [&]() {
         for(int i=0;i<4&&uiPanelOpen();++i) key(KEY_ESCAPE);
@@ -94,9 +107,12 @@
         // Physical front switch is distinct from the AC inlet and HDMI.
         check(act(K::DevicePower,physicalPc,settingsKey(GameAction::Use)) && !workshopBooted(physicalPc),
               "aimed front power button switches PC off");
-        check(act(K::PCVideo,physicalPc,settingsKey(GameAction::Cut)) &&
-              !wired(K::PCVideo,physicalPc) && workshopMonitorForPc(physicalPc)==-1,
+        const bool aimedHdmi=aimJack(K::PCVideo,physicalPc);
+        const auto seatedHdmi=jack(K::PCVideo,physicalPc);
+        if(aimedHdmi){jackMacro(seatedHdmi,"wire-rear-hdmi-seated.png");key(settingsKey(GameAction::Cut));}
+        check(aimedHdmi && !wired(K::PCVideo,physicalPc) && workshopMonitorForPc(physicalPc)==-1,
               "aim actual HDMI OUT and cut, monitor loses PC connection");
+        jackMacro(seatedHdmi,"wire-rear-hdmi-empty.png");
         check(act(K::DeviceAC,physicalPc,settingsKey(GameAction::Cut)) &&
               !wired(K::DeviceAC,physicalPc),"aim actual AC inlet and cut its cable");
         aimBody(physicalPc);key(KEY_G);
@@ -124,18 +140,23 @@
             key(KEY_H);
             check(serviceActive(),"near service bench, H opens 3D service camera");
             if(serviceActive()) {
+#include "orbit_ui_tests.inc"
                 check(clickService(serviceLidTarget())&&workshopServiceCaseOpen(physicalPc),
                       "click on actual case lid opens it");
                 capture("physical-open-case.png");
                 if(workshopServiceCaseOpen(physicalPc)) {
                     const bool cableA=workshopServiceCableEnd(physicalPc,9,0);
                     const bool cableB=workshopServiceCableEnd(physicalPc,9,1);
+                    capture("internal-wire-attached.png");
                     check(cableA&&cableB&&clickService(serviceCableTarget(9,0))&&
                           !workshopServiceCableEnd(physicalPc,9,0)&&workshopServiceCableEnd(physicalPc,9,1),
-                          "click SATA-data socket at first end independently disconnects it");
-                    check(clickService(serviceCableTarget(9,0))&&workshopServiceCableEnd(physicalPc,9,0)&&
-                          workshopServiceCableEnd(physicalPc,9,1),
-                          "aim same SATA socket to reconnect first end");
+                          "click SATA-data socket at first end independently disconnects and parks it");
+                    frame();capture("internal-wire-parked.png");
+                    check(clickService(serviceCableTarget(9,0))&&!workshopServiceCableEnd(physicalPc,9,0),
+                          "empty socket alone cannot magically reconnect parked cable");
+                    check(clickService(serviceLooseCableTarget(9,0))&&clickService(serviceCableTarget(9,0))&&
+                          workshopServiceCableEnd(physicalPc,9,0)&&workshopServiceCableEnd(physicalPc,9,1),
+                          "aim parked physical SATA plug then its actual socket to reconnect");
                     check(workshopServicePart(physicalPc,3)&&clickService(servicePartTarget(3))&&
                           !workshopServicePart(physicalPc,3)&&parcelHeldSku()==3,
                           "click mounted RAM, physically take it in hand");

@@ -140,9 +140,18 @@ int freeformSaveTests() {
           closeValue(pcPort.y-pcBody.y,.100f) &&
           closeValue(vdot(vsub(pcPort,pcBody),{pcNormal.z,0,-pcNormal.x}),-.055f),
           "quarter-turned PC and Ethernet connector follow non-bay coordinates");
-    check(present && closeValue(swBody.x,expected[4].x) &&
-          closeValue(swNormal.x,0) && closeValue(swNormal.z,-1) &&
-          closeValue(vdot(vsub(swPort,swBody),swNormal),.15f),
+    // Independent mesh dimensions: switch is 1.0x.17x.27 m, authored p1 row center
+    // is x=-.349, y=-.025/.92*.17, outward contact z=.27/2+.003. Rack mount
+    // center is +.22 m along its local forward axis; quarter-turn 2 reverses X/Z.
+    const Vector3 expectedSwitchBody{expected[4].x,1.4f,expected[4].z-.22f};
+    const Vector3 expectedSwitchP1{expectedSwitchBody.x+.349f,expectedSwitchBody.y-.025f/.92f*.17f,
+                                   expectedSwitchBody.z-.138f};
+    const Vector3 expectedSwitchP2{expectedSwitchP1.x-.107f,expectedSwitchP1.y,expectedSwitchP1.z};
+    const int swP2=findPort("sw9","p2");
+    check(present && swP2>=0 && closeVec(swBody,expectedSwitchBody) &&
+          closeVec(swNormal,{0,0,-1}) && closeVec(swPort,expectedSwitchP1) &&
+          closeVec(gPorts[swP2].pos,expectedSwitchP2) && closeVec(gPorts[swP2].normal,{0,0,-1}) &&
+          closeValue(vdot(vsub(swPort,swBody),swNormal),.138f),
           "rack-mounted switch inherits rotated rack port geometry");
     check(linked("r1","lan1","sw9","p1") && linked("sw9","p2","pc8","eth0") &&
           workingPc("pc8"),"mounted PC boots, monitor displays, switch links and DHCP works");
