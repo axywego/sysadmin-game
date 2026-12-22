@@ -30,9 +30,9 @@ struct Settings {
     float sensitivity = SENS;
     float fov = 80;
     int resolution = 1;
-    int fps = 1;
+    int fps = 3;
     bool fullscreen = false;
-    bool vsync = true;
+    bool vsync = false;
     std::array<int, N> keys = defaultKeys;
 };
 Settings current;
@@ -43,7 +43,7 @@ std::string notice;
 std::filesystem::path configPath = "sao-settings.conf";
 
 bool allowedKey(int k) {
-    if (k == KEY_H || k == KEY_O || k == KEY_T || k==KEY_G || k==KEY_B)
+    if (k == KEY_H || k == KEY_O || k == KEY_T || k == KEY_G || k == KEY_B)
         return false; // workshop, shop and placement hotkeys
     return (k >= KEY_A && k <= KEY_Z) || (k >= KEY_ZERO && k <= KEY_NINE) || k == KEY_LEFT_SHIFT ||
            k == KEY_RIGHT_SHIFT || k == KEY_LEFT_CONTROL || k == KEY_RIGHT_CONTROL || k == KEY_UP || k == KEY_DOWN ||
@@ -76,7 +76,8 @@ std::string keyName(int k) {
     }
 }
 void encode(std::ostream &out, const Settings &s) {
-    out << std::setprecision(8) << "sensitivity " << s.sensitivity << "\nfov " << s.fov << "\nresolution "
+    out << "settings_version 2\n"
+        << std::setprecision(8) << "sensitivity " << s.sensitivity << "\nfov " << s.fov << "\nresolution "
         << s.resolution << "\nfps " << s.fps << "\nfullscreen " << s.fullscreen << "\nvsync " << s.vsync << '\n';
     out << "keys";
     for (int k : s.keys)
@@ -85,6 +86,8 @@ void encode(std::ostream &out, const Settings &s) {
 }
 Settings decode(std::istream &in) {
     Settings s;
+    int version = 0;
+    bool hasFps = false, hasVsync = false;
     std::string line, name;
     while (std::getline(in, line)) {
         std::istringstream row(line);
@@ -92,19 +95,23 @@ Settings decode(std::istream &in) {
             continue;
         float x;
         int n;
-        if (name == "sensitivity" && row >> x && std::isfinite(x))
+        if (name == "settings_version" && row >> n)
+            version = n;
+        else if (name == "sensitivity" && row >> x && std::isfinite(x))
             s.sensitivity = clampf(x, .0003f, .0045f);
         else if (name == "fov" && row >> x && std::isfinite(x))
             s.fov = clampf(x, 60.f, 100.f);
         else if (name == "resolution" && row >> n && n >= 0 && n < 4)
             s.resolution = n;
-        else if (name == "fps" && row >> n && n >= 0 && n < 4)
+        else if (name == "fps" && row >> n && n >= 0 && n < 4) {
             s.fps = n;
-        else if (name == "fullscreen" && row >> n && (n == 0 || n == 1))
+            hasFps = true;
+        } else if (name == "fullscreen" && row >> n && (n == 0 || n == 1))
             s.fullscreen = n != 0;
-        else if (name == "vsync" && row >> n && (n == 0 || n == 1))
+        else if (name == "vsync" && row >> n && (n == 0 || n == 1)) {
             s.vsync = n != 0;
-        else if (name == "keys") {
+            hasVsync = true;
+        } else if (name == "keys") {
             std::array<int, N> candidate{};
             bool valid = true;
             for (int i = 0; i < N; ++i) {
@@ -117,6 +124,12 @@ Settings decode(std::istream &in) {
             if (valid)
                 s.keys = candidate;
         }
+    }
+    // v1 serialized the original defaults on any save, without recording explicit choice.
+    // Migrate only the exact old default pair; non-default legacy and all v2 choices survive.
+    if (version < 2 && hasFps && hasVsync && s.fps == 1 && s.vsync) {
+        s.fps = 3;
+        s.vsync = false;
     }
     return s;
 }
@@ -180,7 +193,7 @@ const Article articles[] = {
      "Каждому узлу назначается уникальный адрес в своей подсети. Например, ПК 192.168.10.10/24 и ПК 192.168.10.11/24 "
      "находятся в одной локальной сети. Маска /24 означает 255.255.255.0.\n\nШлюз 192.168.10.1 нужен для связи с "
      "другими подсетями. DNS переводит доменные имена в адреса.\n\nВ игре откройте панель ПК и укажите IP, маску, "
-     "шлюз; либо используйте терминал: enable, ip set eth0 192.168.10.10/24, ip gw eth0 192.168.10.1. Проверьте "
+     "шлюз; либо используйте терминал: ip set eth0 192.168.10.10/24, ip gw eth0 192.168.10.1. Проверьте "
      "ipconfig, затем ping 192.168.10.1."},
     {"2. DHCP",
      "DHCP автоматически выдаёт клиенту адрес, маску, шлюз, DNS и срок аренды. Клиент отправляет Discover, сервер "
@@ -196,16 +209,20 @@ const Article articles[] = {
      "DNS.\n\nИспользуйте ping для проверки доступности, tracert/traceroute для поиска участка маршрута, ipconfig/show "
      "interfaces для проверки настроек. Уникальный MAC и IP — разные уровни адресации."},
     {"4. Комплектующие ПК",
-     "На корпусе нажмите кнопку питания. Наведите прицел и снимите X шнур питания, HDMI и Ethernet. G поднимает корпус; "
+     "На корпусе нажмите кнопку питания. Наведите прицел и снимите X шнур питания, HDMI и Ethernet. G поднимает "
+     "корпус; "
      "наведите прицел на сервисный стол у стены с коммутатором, G ставит. Рядом с установленным ПК нажмите H.\n\n"
      "В крупном плане ЛКМ на крышке открывает корпус. Выньте RAM или отсоедините каждый конец SATA отдельно. "
      "Снятое оказывается в руке: установите в совместимый слот или положите на лоток. "
-     "Сначала плата, затем CPU, кулер, RAM и NIC; для диска нужны и питание, и данные. ПКМ вращает камеру, колесо приближает. Esc возвращает в комнату."},
+     "Сначала плата, затем CPU, кулер, RAM и NIC; для диска нужны и питание, и данные. ПКМ вращает камеру, колесо "
+     "приближает. Esc возвращает в комнату."},
     {"5. Питание и кабели",
-     "Смотрите прямо на разъём: E или ЛКМ выбирает первый конец, затем второй. X снимает соединение с любого конца. Розетка соединяется только с AC-входом. "
+     "Смотрите прямо на разъём: E или ЛКМ выбирает первый конец, затем второй. X снимает соединение с любого конца. "
+     "Розетка соединяется только с AC-входом. "
      "Отдельный HDMI связывает видеовыход ПК со входом монитора. Ethernet не питает монитор и не заменяет HDMI.\n\n"
      "Подайте питание и включите кнопки и ПК, и экрана. Наведите прицел на лицевую сторону монитора и нажмите F. "
-     "Нет питания — чёрный экран, нет HDMI или POST — нет сигнала, нет загрузочного SSD — BIOS. Локальный рабочий стол доступен только при загрузке ОС."},
+     "Нет питания — чёрный экран, нет HDMI или POST — нет сигнала, нет загрузочного SSD — BIOS. Локальный рабочий стол "
+     "доступен только при загрузке ОС."},
     {"6. Работа с заявками",
      "Сначала уточните симптомы: что перестало работать, когда и у кого. Затем последовательно проверьте физические "
      "подключения, локальные настройки и сетевую доступность. Меняйте одну настройку за раз и проверяйте "
@@ -213,12 +230,14 @@ const Article articles[] = {
      "размещение устройств. Проверьте новую конфигурацию перед закрытием заявки.\n\nПомощь по управлению — F1. Esc "
      "открывает паузу в свободном режиме; F2 открывает эту базу знаний."},
     {"7. Размещение",
-     "O — магазин. На столе выдачи наведите прицел на коробку, E — открыть, G — взять товар, B — в инвентарь. В T выберите предмет, затем "
+     "O — магазин. На столе выдачи наведите прицел на коробку, E — открыть, G — взять товар, B — в инвентарь. В T "
+     "выберите предмет, затем "
      "«Свободное размещение». Наведите прицел на пол для стола или стойки, на столешницу для ПК или монитора, "
      "на стойку для коммутатора или маршрутизатора.\n\nЗелёный контур означает допустимое место в пределах 3,4 м: "
      "R поворачивает предмет, Enter, E или ЛКМ подтверждает, Q, Esc или ПКМ отменяет (E и Q — по умолчанию). "
      "Красный контур означает препятствие или неверную поверхность. Девять готовых мест можно выбирать, но это не "
-     "ограничение комнаты. Столы и стойки после установки остаются на месте; обесточенный корпус без кабелей можно переносить клавишей G.\n\n"
+     "ограничение комнаты. Столы и стойки после установки остаются на месте; обесточенный корпус без кабелей можно "
+     "переносить клавишей G.\n\n"
      "На столе оставьте место для монитора, в стойке — для одного коммутатора и одного маршрутизатора. "
      "Подайте питание, соедините нужные сетевые и видеопорты, затем проверьте настройки и доступность."}};
 constexpr int articleCount = sizeof(articles) / sizeof(articles[0]);
@@ -281,6 +300,8 @@ float settingsSensitivity() {
 float settingsFov() {
     return current.fov;
 }
+int settingsTargetFps() { return fpsValues[current.fps]; }
+bool settingsVsync() { return current.vsync; }
 void settingsLoad() {
     std::ifstream in(configPath);
     current = decode(in);
@@ -487,7 +508,7 @@ void settingsDraw() {
         l.label("Ограничение FPS", 294, 328);
         l.button(current.fps == 3 ? "Без ограничения" : fmt("%d FPS", fpsValues[current.fps]), 694, 320, 182, 34);
         l.button("Сбросить экран", 294, 390, 260, 34);
-        l.label("VSync может ограничивать FPS частотой монитора.", 294, 450, 14, NC_DIM);
+        l.label("VSync ограничивает FPS частотой монитора. Отключите для безлимита.", 294, 450, 14, NC_DIM);
     } else {
         for (int i = 0; i < articleCount; i++)
             l.button(articles[i].title, 278, 125.f + 45.f * static_cast<float>(i), 190, 37, i == selectedArticle);
@@ -528,9 +549,21 @@ int settingsTests() {
           "settings serialize/restore");
     std::stringstream invalid("fov 1000\nsensitivity -3\nresolution 99\nfps -4\nfullscreen 7\nkeys 87 87\n");
     t = decode(invalid);
-    check(t.fov == 100 && t.sensitivity == .0003f && t.resolution == 1 && t.fps == 1 && !t.fullscreen &&
+    check(t.fov == 100 && t.sensitivity == .0003f && t.resolution == 1 && t.fps == 3 && !t.vsync && !t.fullscreen &&
               t.keys == defaultKeys,
           "malformed settings bounded and duplicate keys rejected");
+    std::stringstream defaults;
+    auto d = decode(defaults);
+    check(d.fps == 3 && !d.vsync, "fresh settings unlimited without VSync");
+    std::stringstream legacyDefault("fps 1\nvsync 1\nresolution 2\n");
+    d = decode(legacyDefault);
+    check(d.fps == 3 && !d.vsync && d.resolution == 2, "migrate old auto-saved 60/VSync defaults, preserve resolution");
+    std::stringstream legacyCustom("fps 2\nvsync 1\n");
+    d = decode(legacyCustom);
+    check(d.fps == 2 && d.vsync, "preserve non-default legacy cap and synchronization");
+    std::stringstream explicit60("settings_version 2\nfps 1\nvsync 1\n");
+    d = decode(explicit60);
+    check(d.fps == 1 && d.vsync, "preserve intentional explicit v2 60/VSync");
     Settings before = current;
     current = Settings{};
     check(!bind(0, KEY_S) && !bind(0, KEY_H) && !bind(0, KEY_ESCAPE) && bind(0, KEY_UP) &&

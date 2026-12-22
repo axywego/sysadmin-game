@@ -4,6 +4,8 @@
 #include "settings.hpp"
 #include "ui_draw.hpp"
 #include "app.hpp"
+#include "assets3d.hpp"
+#include "servicebench.hpp"
 #include <sstream>
 #include <iomanip>
 #include <ostream>
@@ -26,23 +28,20 @@ int nextId = 1;
 Vector3 sizeFor(int sku, bool box) {
     if (box)
         return {.30f, .19f, .30f};
-    static const Vector3 sizes[] = {{.24f, .055f, .26f}, {.10f, .04f, .10f},  {.11f, .095f, .11f}, {.15f, .03f, .05f},
-                                    {.14f, .035f, .09f}, {.17f, .11f, .14f},  {.14f, .045f, .09f}, {.11f, .04f, .10f},
-                                    {.10f, .04f, .08f},  {.11f, .035f, .09f}, {.11f, .04f, .09f},  {.09f, .035f, .07f},
-                                    {.20f, .23f, .16f},  {.25f, .18f, .09f},  {.23f, .10f, .16f},  {.14f, .24f, .13f},
-                                    {.24f, .06f, .12f},  {.19f, .07f, .11f}};
+    static const Vector3 sizes[] = {{.24f, .055f, .26f}, {.10f, .04f, .10f},  {.11f, .095f, .11f},
+                                    {.15f, .03f, .05f},  {.14f, .035f, .09f}, {.17f, .11f, .14f},
+                                    {.14f, .045f, .09f}, {.11f, .04f, .10f},  {.10f, .04f, .08f},
+                                    {.11f, .035f, .09f}, {.11f, .04f, .09f},  {.09f, .035f, .07f},
+                                    {.20f, .23f, .16f},  {.25f, .18f, .09f},  {.23f, .10f, .16f},
+                                    {.14f, .24f, .13f},  {.24f, .06f, .12f},  {.19f, .07f, .11f}};
     return sizes[std::clamp(sku, 0, skuCount - 1)];
 }
 AABB2 footprint(const Parcel &p) {
     auto s = sizeFor(p.sku, p.boxed);
     return {p.pos.x - s.x * .5f, p.pos.z - s.z * .5f, p.pos.x + s.x * .5f, p.pos.z + s.z * .5f};
 }
-bool overlaps(AABB2 a, AABB2 b) {
-    return a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0;
-}
-bool finite(Vector3 p) {
-    return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
-}
+bool overlaps(AABB2 a, AABB2 b) { return a.x0 < b.x1 && a.x1 > b.x0 && a.z0 < b.z1 && a.z1 > b.z0; }
+bool finite(Vector3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 int heldIndex() {
     for (int i = 0; i < (int)items.size(); i++)
         if (items[i].held)
@@ -74,12 +73,8 @@ Vector3 handPosition() {
     Vector3 r = {cosf(gPlayer.yaw), 0, sinf(gPlayer.yaw)};
     return vadd(cam.position, vadd(vmul(f, .75f), vadd(vmul(r, .27f), {0, -.22f, 0})));
 }
-void notify(const std::string &s, Color color = NC_DIM) {
-    addToast(s, color);
-}
-bool validSku(int sku) {
-    return sku >= 0 && sku < skuCount;
-}
+void notify(const std::string &s, Color color = NC_DIM) { addToast(s, color); }
+bool validSku(int sku) { return sku >= 0 && sku < skuCount; }
 bool insert(int sku, Vector3 pos, bool box, bool held = false) {
     if (!validSku(sku) || !finite(pos) || items.size() >= capacity)
         return false;
@@ -89,12 +84,23 @@ bool insert(int sku, Vector3 pos, bool box, bool held = false) {
 void drawItem(const Parcel &p) {
     auto s = sizeFor(p.sku, p.boxed);
     Color color = p.boxed ? Color{179, 133, 81, 255} : CABLE_PALETTE[p.sku % 7];
+    const char *models[] = {"motherboard", "cpu",        "cooler",     "ram",        "ssd",
+                            "psu",         "nic",        "cable_coil", "cable_coil", "cable_coil",
+                            "cable_coil",  "cable_coil", "pc_case",    "monitor",    "desk",
+                            "rack",        "switch",     "router"};
+    if (!p.held)
+        artContactShadow({p.pos.x, p.pos.y - s.y * .5f + .004f, p.pos.z}, s.x * .53f, s.z * .53f, .14f);
+    bool shown = p.boxed      ? drawAsset3D("box", p.pos, s)
+                 : p.sku == 3 ? drawAsset3D(models[p.sku], p.pos, {s.z, s.y, s.x}, 90)
+                              : drawAsset3D(models[p.sku], p.pos, s);
+    if (shown)
+        return;
     DrawCube(p.pos, s.x, s.y, s.z, color);
     DrawCubeWires(p.pos, s.x, s.y, s.z, Shade(color, .58f));
     if (p.boxed) {
         DrawCube({p.pos.x, p.pos.y + s.y * .51f, p.pos.z}, s.x * .21f, .006f, s.z, {232, 202, 154, 255});
-        DrawCube({p.pos.x + s.x * .19f, p.pos.y + s.y * .52f, p.pos.z + s.z * .17f}, s.x * .24f, .006f, s.z * .24f,
-                 NC_WHITE);
+        DrawCube({p.pos.x + s.x * .19f, p.pos.y + s.y * .52f, p.pos.z + s.z * .17f}, s.x * .24f, .006f,
+                 s.z * .24f, NC_WHITE);
     } else if (p.sku < 12) {
         DrawCube({p.pos.x, p.pos.y + s.y * .51f, p.pos.z}, s.x * .45f, .008f, s.z * .46f, {28, 43, 51, 255});
     }
@@ -112,7 +118,8 @@ bool parcelsOrder(int sku) {
     float bestY = 1e9f;
     Vector3 spawn{};
     for (int k = 0; k < 15; k++) {
-        Vector3 p = {delivery.x - .76f + (k % 5) * .38f, delivery.y + s.y * .5f, delivery.z - .38f + (k / 5) * .38f};
+        Vector3 p = {delivery.x - .76f + (k % 5) * .38f, delivery.y + s.y * .5f,
+                     delivery.z - .38f + (k / 5) * .38f};
         Parcel candidate{0, sku, true, false, p, {}};
         auto b = footprint(candidate);
         for (const auto &item : items)
@@ -153,12 +160,8 @@ bool parcelConsumeHeld(int sku) {
     items.erase(items.begin() + i);
     return true;
 }
-bool parcelTrySpawnHeld(int sku) {
-    return heldIndex() < 0 && insert(sku, handPosition(), false, true);
-}
-bool parcelSpawnLoose(int sku, Vector3 pos) {
-    return insert(sku, pos, false);
-}
+bool parcelTrySpawnHeld(int sku) { return heldIndex() < 0 && insert(sku, handPosition(), false, true); }
+bool parcelSpawnLoose(int sku, Vector3 pos) { return insert(sku, pos, false); }
 bool parcelTakeNear(int sku, Vector3 pos, float reach) {
     for (auto i = items.begin(); i != items.end(); ++i)
         if (i->sku == sku && !i->boxed && !i->held && vlen(vsub(pos, i->pos)) <= reach) {
@@ -332,11 +335,15 @@ void parcelsTick(float dt) {
         }
 }
 void parcelsDrawWorld() {
-    auto cam = playerCamera();
-    auto f = playerForward();
-    for (auto &p : items)
+    const bool servicing = serviceActive();
+    auto cam = servicing ? serviceCamera() : playerCamera();
+    auto f = servicing ? Vector3Normalize(vsub(cam.target, cam.position)) : playerForward();
+    for (auto &p : items) {
+        if (servicing && p.held)
+            continue;
         if (p.held || vdot(vsub(p.pos, cam.position), f) > -.7f)
             drawItem(p);
+    }
 }
 void parcelsDrawHud() {
     int i = aimedIndex(), held = heldIndex();
@@ -346,7 +353,8 @@ void parcelsDrawHud() {
     if (held >= 0)
         txt = std::string("В руках: ") + shortNames[items[held].sku] + "  | G — положить | B — в инвентарь";
     else
-        txt = std::string(shortNames[items[i].sku]) + (items[i].boxed ? "  | E / ЛКМ — распаковать" : "  | G — взять");
+        txt = std::string(shortNames[items[i].sku]) +
+              (items[i].boxed ? "  | E / ЛКМ — распаковать" : "  | G — взять");
     PillStyle p;
     p.border = NC_CYAN;
     DrawPillC(gFontBold, 17, txt, GetScreenWidth() * .5f, GetScreenHeight() * .5f + 44, p);
@@ -355,8 +363,8 @@ void parcelsWrite(std::ostream &out) {
     auto precision = out.precision();
     out << std::setprecision(9);
     for (auto &p : items)
-        out << "workshop_parcel " << p.id << ' ' << p.sku << ' ' << p.boxed << ' ' << p.held << ' ' << p.pos.x << ' '
-            << p.pos.y << ' ' << p.pos.z << ' ' << p.vel.x << ' ' << p.vel.y << ' ' << p.vel.z << '\n';
+        out << "workshop_parcel " << p.id << ' ' << p.sku << ' ' << p.boxed << ' ' << p.held << ' ' << p.pos.x
+            << ' ' << p.pos.y << ' ' << p.pos.z << ' ' << p.vel.x << ' ' << p.vel.y << ' ' << p.vel.z << '\n';
     out.precision(precision);
 }
 bool parcelsRead(const std::string &line) {
@@ -366,11 +374,12 @@ bool parcelsRead(const std::string &line) {
     int box, held;
     if (!(in >> key) || key != "workshop_parcel")
         return false;
-    if (!(in >> p.id >> p.sku >> box >> held >> p.pos.x >> p.pos.y >> p.pos.z >> p.vel.x >> p.vel.y >> p.vel.z) ||
+    if (!(in >> p.id >> p.sku >> box >> held >> p.pos.x >> p.pos.y >> p.pos.z >> p.vel.x >> p.vel.y >>
+          p.vel.z) ||
         !validSku(p.sku) || p.id < 1 || p.id > 100000000 || box < 0 || box > 1 || held < 0 || held > 1 ||
         (box && held) || !finite(p.pos) || !finite(p.vel) || fabsf(p.pos.x) > ROOM_HX + 1 ||
-        fabsf(p.pos.z) > ROOM_HZ + 1 || p.pos.y < 0 || p.pos.y > 5 || vlen(p.vel) > 100 || items.size() >= capacity ||
-        (held && heldIndex() >= 0))
+        fabsf(p.pos.z) > ROOM_HZ + 1 || p.pos.y < 0 || p.pos.y > 5 || vlen(p.vel) > 100 ||
+        items.size() >= capacity || (held && heldIndex() >= 0))
         return false;
     for (auto &x : items)
         if (x.id == p.id)
@@ -407,7 +416,8 @@ int parcelsTests() {
     Vector3 pos;
     check(parcelPositionForSku(5, false, pos) && pos.y < 1.f && pos.y >= 0 && pos.x > 1.f,
           "gravity, horizontal movement and floor support");
-    check(parcelSpawnLoose(4, {-9, .04f, 1}) && parcelSpawnLoose(4, {-9, 1.4f, 1}), "stack collision fixture");
+    check(parcelSpawnLoose(4, {-9, .04f, 1}) && parcelSpawnLoose(4, {-9, 1.4f, 1}),
+          "stack collision fixture");
     for (int i = 0; i < 180; i++)
         parcelsTick(1.f / 60.f);
     float a = items[items.size() - 2].pos.y, b = items.back().pos.y;
@@ -435,6 +445,4 @@ int parcelsTests() {
     return fails;
 }
 
-Vector3 parcelSkuSize(int sku) {
-    return sizeFor(sku, false);
-}
+Vector3 parcelSkuSize(int sku) { return sizeFor(sku, false); }

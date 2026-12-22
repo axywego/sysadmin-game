@@ -14,6 +14,7 @@ std::vector<CliSession> gSessions;
 
 CliSession& sess(int dev) {
     if (dev >= (int)gSessions.size()) gSessions.resize(dev + 1);
+    if (devIsEndDevice(dev) && gSessions[dev].mode==CLI_USER) gSessions[dev].mode=CLI_PRIV;
     return gSessions[dev];
 }
 
@@ -79,6 +80,15 @@ void pushHelpUser(std::vector<NetLine>& out) {
 }
 
 void pushHelpPriv(int dev, std::vector<NetLine>& out) {
+    if(devIsEndDevice(dev)) {
+        out.push_back({"Терминал компьютера. Доступные команды:",NC_CYAN});
+        out.push_back({"  ipconfig | ip set <if> <ip>/<prefix> | ip gw <if> <ip|none>",NC_WHITE});
+        out.push_back({"  ip auto <if> | ip manual <if> | ping <ip|имя>",NC_WHITE});
+        out.push_back({"  tracert <ip|имя> | nslookup <имя> | arp | hostname",NC_WHITE});
+        out.push_back({"  show interfaces | show running-config | write memory",NC_WHITE});
+        out.push_back({"  clear | exit | help",NC_WHITE});
+        return;
+    }
     out.push_back({"Привилегированный режим (hostname#). Команды:", NC_CYAN});
     out.push_back({"  configure terminal         войти в режим конфигурации (config)#", NC_WHITE});
     out.push_back({"  show running-config        текущая конфигурация устройства", NC_WHITE});
@@ -208,7 +218,7 @@ void cmdIpconfig(int dev, std::vector<NetLine>& out) {
         out.push_back({"", NC_WHITE});
     }
     out.push_back({"Сокращения: ip set <if> <ip>/<prefix> · ip gw <if> <ip|none> · ip auto <if> · ip manual <if>", NC_DIM});
-    out.push_back({"Cisco-режим: enable → configure terminal → interface <if> → ip address <ip> <маска>", NC_DIM});
+    if(!devIsEndDevice(dev))out.push_back({"Cisco-режим: enable → configure terminal → interface <if> → ip address <ip> <маска>", NC_DIM});
 }
 
 void cmdPorts(int dev, std::vector<NetLine>& out) {
@@ -488,7 +498,7 @@ void cmdShow(int dev, const std::vector<std::string>& tok, std::vector<NetLine>&
     if (a == "version") {
         out.push_back({fmt("%s (%s) · %s", gDevs[dev].label.c_str(), gDevs[dev].hostname.c_str(), devKindRu(gDevs[dev].kind)), NC_CYAN});
         out.push_back({fmt("Портов: %d, кабелей в офисе: %d", (int)gDevs[dev].ports.size(), cableCount()), NC_WHITE});
-        out.push_back({"SYSADMIN-OS 0.4 · CLI в стиле Cisco IOS: enable → configure terminal", NC_DIM});
+        out.push_back({devIsEndDevice(dev)?"SYSADMIN-OS 0.4 · терминал ПК: ipconfig, ping, help":"SYSADMIN-OS 0.4 · CLI в стиле Cisco IOS: enable → configure terminal", NC_DIM});
         if (gDevs[dev].dnsServer) out.push_back({"DNS-сервер: включён", NC_GREEN});
         if (gDevs[dev].dhcpServer) out.push_back({"DHCP-сервер: включён", NC_GREEN});
         return;
@@ -632,11 +642,12 @@ void execPriv(int dev, const std::vector<std::string>& tok, const std::string& r
     if (cmd == "clear" || cmd == "cls") { wantClear = true; return; }
     if (cmd == "exit" || cmd == "quit" || cmd == "logout") { wantClose = true; return; }
     if (cmd == "disable") {
+        if(devIsEndDevice(dev)){out.push_back({"Терминал компьютера не использует режимы привилегий.",NC_DIM});return;}
         sess(dev).mode = CLI_USER;
         out.push_back({"Возврат в пользовательский режим (enable — снова войти).", NC_DIM});
         return;
     }
-    if (cmd == "enable" || cmd == "en") { out.push_back({"Уже в привилегированном режиме.", NC_DIM}); return; }
+    if (cmd == "enable" || cmd == "en") { out.push_back({devIsEndDevice(dev)?"Терминал компьютера уже готов к командам.":"Уже в привилегированном режиме.", NC_DIM}); return; }
 
     if (cmd == "configure" || cmd == "conf" || cmd == "config") {
         std::string sub = tok.size() >= 2 ? strLower(tok[1]) : "terminal";
@@ -1293,7 +1304,7 @@ std::string cliPrompt(int dev) {
     const CliSession& ss = sess(dev);
     const std::string& h = gDevs[dev].hostname;
     switch (ss.mode) {
-        case CLI_PRIV: return h + "# ";
+        case CLI_PRIV: return h + (devIsEndDevice(dev)?"$ ":"# ");
         case CLI_CONFIG: return h + "(config)# ";
         case CLI_CONFIG_IF: return h + "(config-if)# ";
         case CLI_CONFIG_VLAN: return h + "(config-vlan)# ";
@@ -1305,7 +1316,7 @@ std::string cliPrompt(int dev) {
 const char* cliModeName(int dev) {
     if (dev < 0 || dev >= (int)gDevs.size()) return "EXEC";
     switch (sess(dev).mode) {
-        case CLI_PRIV: return "PRIV";
+        case CLI_PRIV: return devIsEndDevice(dev)?"TERMINAL":"PRIV";
         case CLI_CONFIG: return "CONFIG";
         case CLI_CONFIG_IF: return "CONFIG-IF";
         case CLI_CONFIG_VLAN: return "CONFIG-VLAN";

@@ -89,7 +89,7 @@
               uiPanelDesktopReady(),"F at actual powered monitor opens that PC desktop");
         capture("physical-original-desktop.png");
         closePanel();
-        aimBody(physicalPc);key(KEY_G);
+        aimBody(physicalPc);frame();capture("physical-case-before.png");key(KEY_G);
         check(!pcCarryActive(),"G cannot lift PC while cables are attached");
         // Physical front switch is distinct from the AC inlet and HDMI.
         check(act(K::DevicePower,physicalPc,settingsKey(GameAction::Use)) && !workshopBooted(physicalPc),
@@ -112,12 +112,15 @@
             key(settingsKey(GameAction::Forward));
             check(pcCarryIsHeld(physicalPc)&&vlen(vsub(gPlayer.feet,before))>.001f,
                   "PC remains held while normal player walking works");
-            playerSetPose(.60f,-2.75f,.60f,PcServiceDesk.y,PcServiceDesk.z);frame();
+            playerSetPose(.60f,-2.75f,.60f,PcServiceDesk.y,PcServiceDesk.z);
+            for(int i=0;i<16;++i)frame();
+            capture("physical-case-carried.png");
             key(KEY_G);
             check(!pcCarryActive()&&pcCarryBenchDev()==physicalPc&&workshopPcAtBench(physicalPc),
                   "look at actual service tabletop and dock same PC");
         } else check(false,"cannot reach service bench without physically carrying PC");
         if(pcCarryBenchDev()==physicalPc) {
+            frame();capture("physical-case-placed.png");
             key(KEY_H);
             check(serviceActive(),"near service bench, H opens 3D service camera");
             if(serviceActive()) {

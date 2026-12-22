@@ -1,4 +1,7 @@
+#include "assets3d.hpp"
+#include <rlgl.h>
 #include "cabling.hpp"
+#include "flex_cable.hpp"
 #include "app.hpp"
 #include "network.hpp"
 #include "settings.hpp"
@@ -85,34 +88,47 @@ Color tint(Kind k) {
 }
 void notify(const std::string& msg,Color c=NC_WHITE) { addToast(msg,c); }
 void drawSocket(const CableJack& j,bool active,bool selected,bool ready) {
-    const Color col=tint(j.kind);
-    const Color edge=active?NC_CYAN:selected?NC_AMBER:ready?NC_GREEN:col;
+    const Color edge=active?NC_CYAN:selected?NC_AMBER:ready?NC_GREEN:Color{60,64,69,255};
     const Vector3 n=j.normal;
-    const Vector3 center=vadd(j.pos,vmul(n,.008f));
+    const Vector3 center=vadd(j.pos,vmul(n,.004f));
     if (screen(j.kind)) {
-        if (active) {
-            // Tiny centrally aimed marker only when the screen can be used.
-            DrawSphereEx(center,.021f,4,6,NC_CYAN);
-        }
+        // The screen itself and its bezel are already rendered by workshop.
         return;
     }
     if (power(j.kind)) {
-        DrawSphereEx(center,.029f,4,6,j.powered?NC_GREEN:Color{95,98,110,255});
-        if (active) DrawSphereWires(center,.055f,4,8,edge);
+        Vector3 size{.022f,.016f,.007f};
+        if(fabsf(n.x)>.7f)size={.007f,.016f,.022f};
+        DrawCubeV(center,size,j.powered?Color{92,162,115,255}:Color{58,62,68,255});
+        if(active) DrawCubeWiresV(center,vmul(size,1.30f),edge);
         return;
     }
-    // Flat inlet/port plate orientated by outward normal; actual cable starts
-    // at its center (not the whole device body or an invisible service menu).
-    float w=j.kind==Kind::Outlet?.13f:.085f;
-    float h=j.kind==Kind::Outlet?.105f:.048f;
-    Vector3 size{w,h,.019f};
-    if (fabsf(n.y)>.7f) size={w,.019f,h};
-    else if (fabsf(n.x)>.7f) size={.019f,h,w};
-    DrawCubeV(center,size,Color{28,30,39,255});
-    DrawCubeWiresV(center,size,edge);
-    DrawSphereEx(vadd(center,vmul(n,.013f)),connected(j)?.016f:.009f,3,5,
-               connected(j)?edge:Color{126,133,145,255});
-    if (active||selected||ready) DrawSphereWires(center,w*.80f,5,9,edge);
+    // Realistic receptacle scale, matte plate and dark inset instead of
+    // permanent colored highlights or floating spheres.
+    const bool outlet=j.kind==Kind::Outlet;
+    float w=outlet?.105f:ac(j.kind)?.064f:.052f;
+    float h=outlet?.084f:ac(j.kind)?.040f:.022f;
+    Vector3 plate{w,h,.009f};
+    if (fabsf(n.y)>.7f) plate={w,.009f,h};
+    else if (fabsf(n.x)>.7f) plate={.009f,h,w};
+    bool rendered=false;
+    if(outlet){
+        rlPushMatrix();rlTranslatef(center.x,center.y,center.z);
+        // Model face is -Z; use the actual jack normal for wall / tabletop sockets.
+        const float q=acosf(clampf(-n.z,-1,1))*180.f/PI;
+        Vector3 axis={n.y,-n.x,0};const float m=vlen(axis);
+        axis=m>.00001f?vmul(axis,1/m):Vector3{0,1,0};
+        if(q>.001f)rlRotatef(q,axis.x,axis.y,axis.z);
+        rendered=drawAsset3D("socket",{0,0,.002f},{w,h,.019f});
+        rlPopMatrix();
+    }
+    if(!rendered)DrawCubeV(center,plate,outlet?Color{182,184,179,255}:Color{76,79,84,255});
+    if(!rendered&&!connected(j)) {
+        Vector3 recess{w*.69f,h*.65f,.004f};
+        if(fabsf(n.y)>.7f)recess={w*.69f,.004f,h*.65f};
+        else if(fabsf(n.x)>.7f)recess={.004f,h*.65f,w*.69f};
+        DrawCubeV(vadd(center,vmul(n,.005f)),recess,Color{15,17,20,255});
+    }
+    if(active||selected||ready) DrawCubeWiresV(vadd(center,vmul(n,.006f)),vmul(plate,1.13f),edge);
 }
 }
 void cablingReset() {
@@ -200,7 +216,7 @@ void cablingDrawWorld() {
         if (!other || !(connection(*other)==ref(j)) ||
             static_cast<int>(j.kind)>static_cast<int>(other->kind)) continue;
         if (!ac(j.kind)&&!video(j.kind)) continue;
-        worldDrawCable(j.pos,other->pos,ac(j.kind)?Color{99,71,35,255}:Color{97,67,153,255});
+        drawFlexCable(j.pos,j.normal,other->pos,other->normal,ac(j.kind)?FlexCableKind::AC:FlexCableKind::HDMI,Color{45,48,53,255});
     }
     const CableJack* p=get(pending);
     for (const auto& j:jacks) {

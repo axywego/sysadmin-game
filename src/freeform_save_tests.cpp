@@ -136,7 +136,9 @@ int freeformSaveTests() {
     }
     check(present && closeValue(pcBody.x,expected[2].x) && closeValue(pcBody.z,expected[2].z) &&
           closeValue(std::fabs(pcNormal.x),1) && closeValue(pcNormal.z,0) &&
-          closeValue(vdot(vsub(pcPort,pcBody),pcNormal),.25f),
+          closeValue(vdot(vsub(pcPort,pcBody),pcNormal),.239f) &&
+          closeValue(pcPort.y-pcBody.y,.100f) &&
+          closeValue(vdot(vsub(pcPort,pcBody),{pcNormal.z,0,-pcNormal.x}),-.055f),
           "quarter-turned PC and Ethernet connector follow non-bay coordinates");
     check(present && closeValue(swBody.x,expected[4].x) &&
           closeValue(swNormal.x,0) && closeValue(swNormal.z,-1) &&

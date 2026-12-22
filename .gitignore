@@ -30,3 +30,8 @@ sao_settings.conf
 settings.conf
 /dist/
 sao-settings.conf
+
+# Original Wavefront models, not compiler object files
+!assets/models/*.obj
+__pycache__/
+*.pyc

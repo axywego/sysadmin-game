@@ -1,3 +1,4 @@
+#include "flex_cable.hpp"
 // Headless regression suite for the original office plus the workshop modules.
 #include "core.hpp"
 #include "network.hpp"
@@ -62,35 +63,45 @@ int runLegacyTests() {
 
     // ── режимы CLI в стиле Cisco IOS ──
     {
-        int d = findDevice("pc1");
+        int d = findDevice("sw1");
         std::vector<NetLine> tmp; bool cl = false, ex = false;
         cliResetAll();
-        check("приглашение user EXEC", cliPrompt(d) == "pc-1> ", cliPrompt(d));
+        check("приглашение user EXEC", cliPrompt(d) == "sw-1> ", cliPrompt(d));
         runCliCommand(d, "enable", tmp, cl, ex);
-        check("приглашение privileged EXEC", cliPrompt(d) == "pc-1# ", cliPrompt(d));
+        check("приглашение privileged EXEC", cliPrompt(d) == "sw-1# ", cliPrompt(d));
         tmp.clear();
         runCliCommand(d, "configure terminal", tmp, cl, ex);
-        check("приглашение config", cliPrompt(d) == "pc-1(config)# ", cliPrompt(d));
+        check("приглашение config", cliPrompt(d) == "sw-1(config)# ", cliPrompt(d));
         tmp.clear();
-        runCliCommand(d, "interface eth0", tmp, cl, ex);
-        check("приглашение config-if", cliPrompt(d) == "pc-1(config-if)# ", cliPrompt(d));
+        runCliCommand(d, "interface p1", tmp, cl, ex);
+        check("приглашение config-if", cliPrompt(d) == "sw-1(config-if)# ", cliPrompt(d));
         tmp.clear();
         runCliCommand(d, "exit", tmp, cl, ex);
-        check("exit из config-if → config", cliPrompt(d) == "pc-1(config)# ", cliPrompt(d));
+        check("exit из config-if → config", cliPrompt(d) == "sw-1(config)# ", cliPrompt(d));
         runCliCommand(d, "end", tmp, cl, ex);
-        check("end → privileged", cliPrompt(d) == "pc-1# ", cliPrompt(d));
+        check("end → privileged", cliPrompt(d) == "sw-1# ", cliPrompt(d));
         runCliCommand(d, "disable", tmp, cl, ex);
-        check("disable → user", cliPrompt(d) == "pc-1> ", cliPrompt(d));
+        check("disable → user", cliPrompt(d) == "sw-1> ", cliPrompt(d));
     }
-    o = run1("pc1", "ping 192.168.10.11", false);
+    o = run1("sw1", "configure terminal", false);
     check("без enable команды недоступны", has(o, "недоступна в пользовательском режиме"), o);
     cliResetAll();
     {
         std::vector<NetLine> out; bool cl = false, ex = false;
-        runCliCommand(findDevice("pc1"), "help", out, cl, ex);
+        runCliCommand(findDevice("sw1"), "help", out, cl, ex);
         o = linesOf(out);
     }
     check("help в user EXEC", has(o, "Доступные команды") && has(o, "enable"), o);
+
+    cliResetAll();
+    const int endpoint=findDevice("pc1");
+    check("PC terminal opens ready without privilege mode",cliPrompt(endpoint)=="pc-1$ " && std::string(cliModeName(endpoint))=="TERMINAL",cliPrompt(endpoint));
+    o=run1("pc1","ipconfig",false);
+    check("PC ipconfig works directly without enable",has(o,"192.168.10.11")&&!has(o,"enable"),o);
+    o=run1("pc1","help",false);
+    check("PC help contains direct terminal commands, not enable",has(o,"ipconfig")&&has(o,"ping")&&!has(o,"enable"),o);
+    o=run1("pc1","enable",false);
+    check("legacy PC enable is no-op, prompt remains terminal",cliPrompt(endpoint)=="pc-1$ "&&!has(o,"enable"),o);
 
     // ── базовая связность и маршрутизация ──
     o = run1("pc1", "ping 192.168.10.11");
@@ -400,7 +411,7 @@ int runSelfTests() {
     const int legacy = runLegacyTests();
     const int network = networkExtraTests();
     const int hardware = workshopTests();
-    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+physicalPersistenceTests();
+    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+(physicalPersistenceTests()+flexCableTests());
     const int freeform = freeformSaveTests();
     const int settings = settingsTests();
     const int apps = uiLogicTests();

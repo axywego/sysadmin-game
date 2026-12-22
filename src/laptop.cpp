@@ -106,7 +106,7 @@ void lapHelp(std::vector<NetLine>& out) {
     out.push_back({"  disconnect                отключиться от устройства", NC_WHITE});
     out.push_back({"  clear                     очистить экран", NC_WHITE});
     out.push_back({"  exit                      убрать ноутбук (или Esc)", NC_WHITE});
-    out.push_back({"После connect доступны удалённые команды CLI устройства (без рабочего стола): enable → configure terminal → interface / vlan / ip route.", NC_DIM});
+    out.push_back({"После connect: на ПК вводите ipconfig / ping сразу. У коммутатора и маршрутизатора — enable, configure terminal.", NC_DIM});
     out.push_back({"Полезное: show running-config · write memory · ping <ip|имя> · nslookup <имя> · dhcp status.", NC_DIM});
     out.push_back({"Подсказка: наведись на устройство в офисе и нажми C — ноутбук сразу подключится к нему.", NC_DIM});
 }

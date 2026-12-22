@@ -7,6 +7,8 @@
 #include "settings.hpp"
 #include "pc_carry.hpp"
 #include "world.hpp"
+#include "assets3d.hpp"
+#include "flex_cable.hpp"
 #include <array>
 
 namespace {
@@ -134,6 +136,33 @@ Hit pick(Ray ray) {
     }
     return result;
 }
+const char *partAsset(int sku) {
+    const char *keys[] = {"motherboard", "cpu",        "cooler",     "ram",        "ssd",        "psu",
+                          "nic",         "cable_coil", "cable_coil", "cable_coil", "cable_coil", "cable_coil",
+                          "pc_case",     "monitor",    "desk",       "rack",       "switch",     "router"};
+    return sku >= 0 && sku < 18 ? keys[sku] : nullptr;
+}
+const char *connectorAsset(int sku) {
+    const char *keys[] = {"plug_atx_top", "plug_eps_top", "plug_sata_data_top", "plug_sata_power_top",
+                          "plug_fan_top"};
+    return sku >= ATX && sku <= FAN ? keys[sku - ATX] : "plug";
+}
+Vector3 connectorSize(int sku) {
+    switch (sku) {
+    case ATX:
+        return {.056f, .044f, .037f};
+    case EPS:
+        return {.046f, .044f, .041f};
+    case SATAData:
+        return {.052f, .033f, .025f};
+    case SATAPower:
+        return {.054f, .034f, .028f};
+    case FAN:
+        return {.039f, .034f, .031f};
+    default:
+        return {socketSize, .042f, socketSize};
+    }
+}
 void drawPart(const PartShape &p) {
     const Vector3 c = p.center, s = p.size;
     if (!installed(p.sku)) {
@@ -145,6 +174,8 @@ void drawPart(const PartShape &p) {
                 cube({flat.x + s.x * dx, flat.y, flat.z + s.z * dz}, {.012f, .008f, .012f}, socket);
         return;
     }
+    if (drawAsset3D(partAsset(p.sku), at(c), s))
+        return;
     cube(c, s, p.color);
     wireBox(c, s, Shade(p.color, 1.3f));
     if (p.sku == Board) {
@@ -191,16 +222,22 @@ void drawPart(const PartShape &p) {
     }
 }
 void drawCable(const CableShape &c) {
-    bool a = endOn(c.sku, 0), b = endOn(c.sku, 1);
+    const bool a = endOn(c.sku, 0), b = endOn(c.sku, 1);
+    const Vector3 size = connectorSize(c.sku);
+    auto plug = [&](Vector3 p) {
+        if (!drawAsset3D(connectorAsset(c.sku), at(p), size))
+            cube(p, size, c.color);
+        // The socket under the mouse is highlighted below; avoid a permanent
+        // neon wire box around every connector on an assembled board.
+    };
     for (int e = 0; e < 2; e++) {
         Vector3 p = e == 0 ? c.a : c.b;
         bool on = e == 0 ? a : b;
-        if (on) {
-            cube(p, {socketSize, .042f, socketSize}, c.color);
-            wireBox(p, {socketSize, .042f, socketSize}, Shade(c.color, 1.25f));
-        } else {
-            cube(vadd(p, {0, -.015f, 0}), {socketSize, .016f, socketSize}, caseShadow);
-            wireBox(p, {socketSize, .05f, socketSize}, c.color);
+        if (on)
+            plug(p);
+        else {
+            cube(vadd(p, {0, -.015f, 0}), {size.x, .016f, size.z}, caseShadow);
+            cube(vadd(p, {0, -.006f, 0}), {size.x*.64f, .004f, size.z*.65f}, {25,31,34,255});
         }
     }
     if (!a && !b)
@@ -210,18 +247,13 @@ void drawCable(const CableShape &c) {
         x = vadd(x, {-.045f, .045f, 0});
     if (!b)
         z = vadd(z, {.045f, .045f, 0});
-    Vector3 p = vadd(vmul(vadd(x, z), .5f), {0, .070f, 0});
-    // Slightly curved paths above the motherboard, not a floating abstract line.
-    Vector3 prev = x;
-    for (int j = 1; j <= 7; j++) {
-        float t = j / 7.f, u = 1 - t;
-        Vector3 q = vadd(vadd(vmul(x, u * u), vmul(p, 2 * u * t)), vmul(z, t * t));
-        thick(prev, q, .007f, c.color);
-        prev = q;
-    }
+    // Shared flexible insulated cable with actual upward plug exits and board clearance.
+    drawFlexCable(at(vadd(x, {0, size.y * .35f, 0})), {0, 1, 0}, at(vadd(z, {0, size.y * .35f, 0})),
+                  {0, 1, 0}, FlexCableKind::Internal, c.color, origin().y + .10f, false);
     if (a != b)
-        cube(a ? z : x, {.038f, .032f, .037f}, c.color);
+        plug(a ? z : x);
 }
+
 bool trayPoint(Ray ray, Vector3 &world) {
     const Vector3 o = benchCenter();
     if (std::fabs(ray.direction.y) < .0001f)
@@ -418,32 +450,29 @@ void serviceUpdate(float) {
 void serviceDrawWorld() {
     if (!serviceActive())
         return;
-    // Grounded chassis on the existing tabletop, with side rails and removable lid.
-    cube({0, .038f, 0}, {caseW, .076f, caseD}, caseShadow);
-    for (float x : {-caseW * .5f + .015f, caseW * .5f - .015f})
-        cube({x, .13f, 0}, {.03f, .20f, caseD}, caseMetal);
-    for (float z : {-caseD * .5f + .015f, caseD * .5f - .015f})
-        cube({0, .13f, z}, {caseW, .20f, .03f}, caseMetal);
-    for (float x : {-.53f, .53f})
-        for (float z : {-.32f, .32f})
-            cube({x, .005f, z}, {.09f, .012f, .08f}, caseShadow);
+    // File-based steel chassis, on the same ESD mat and preserving physical hit positions.
+    if (!drawAsset3D("bench_open", at({0, .13f, 0}), {caseW, .26f, caseD})) {
+        cube({0, .038f, 0}, {caseW, .076f, caseD}, caseShadow);
+        for (float x : {-caseW * .5f + .015f, caseW * .5f - .015f})
+            cube({x, .13f, 0}, {.03f, .20f, caseD}, caseMetal);
+        for (float z : {-caseD * .5f + .015f, caseD * .5f - .015f})
+            cube({0, .13f, z}, {caseW, .20f, .03f}, caseMetal);
+    }
+    artContactShadow(at({0, .004f, 0}), caseW * .51f, caseD * .53f, .18f);
     if (caseOpen()) {
         for (const auto &p : shapes)
             drawPart(p);
         for (const auto &c : cables)
             drawCable(c);
-        cube(lidCenter(true), lidSize(true), caseMetal);
-        wireBox(lidCenter(true), lidSize(true), silver);
-        for (int i = 0; i < 6; i++)
-            cube({.35f, .2f + i * .065f, -.393f}, {.23f, .017f, .008f}, caseShadow);
+        if (!drawAsset3D("bench_lid_upright", at(lidCenter(true)), lidSize(true))) {
+            cube(lidCenter(true), lidSize(true), caseMetal);
+            wireBox(lidCenter(true), lidSize(true), silver);
+        }
     } else {
-        cube(lidCenter(false), lidSize(false), caseMetal);
-        wireBox(lidCenter(false), lidSize(false), silver);
-        for (int i = 0; i < 8; i++)
-            cube({.34f, .296f, -.22f + i * .058f}, {.27f, .006f, .015f}, caseShadow);
-        for (float x : {-.52f, .52f})
-            for (float z : {-.32f, .32f})
-                cube({x, .296f, z}, {.022f, .009f, .022f}, silver);
+        if (!drawAsset3D("bench_lid_flat", at(lidCenter(false)), lidSize(false))) {
+            cube(lidCenter(false), lidSize(false), caseMetal);
+            wireBox(lidCenter(false), lidSize(false), silver);
+        }
     }
     // Two side trays sit entirely on the real countertop, clear of the chassis and monitor stand.
     for (Vector3 p : {Vector3{-1.18f, .008f, .34f}, Vector3{-1.37f, .008f, -.21f}}) {
@@ -477,8 +506,17 @@ void serviceDrawWorld() {
                 Vector3 q = vadd(ray.position, vmul(ray.direction, t));
                 Vector3 s = parcelSkuSize(held);
                 Color c = CABLE_PALETTE[held % 7];
-                DrawCubeV(q, s, {c.r, c.g, c.b, 100});
-                DrawCubeWiresV(q, s, c);
+                const char *model = partAsset(held);
+                bool shown = false;
+                if (model) {
+                    if (held == RAM)
+                        shown = drawAsset3D(model, q, {s.z, s.y, s.x}, 90);
+                    else
+                        shown = drawAsset3D(model, q, s);
+                }
+                if (!shown)
+                    DrawCubeV(q, s, {c.r, c.g, c.b, 100});
+                if (!shown) DrawCubeWiresV(q, s, c);
             }
         }
     }

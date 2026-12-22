@@ -1,3 +1,4 @@
+#include "assets3d.hpp"
 #include "app.hpp"
 #include "parcels.hpp"
 #include "config.hpp"
@@ -167,6 +168,7 @@ int runUiAcceptance() {
     gConfigPath = (dir / "sao.conf").string();
     auto cleanup = [&] {
         if (IsWindowReady())
+            unloadAssets3D();
             CloseWindow();
         gConfigPath = oldConfig;
         fs::current_path(original, ec);
@@ -255,6 +257,15 @@ int runUiAcceptance() {
     settingsClick(137, 224); // Screen tab
     settingsClick(785, 218); // window resolution cycle; does not switch desktop fullscreen
     check(GetScreenWidth() == 1600 && GetScreenHeight() == 900, "screen tab resolution applies to hidden window");
+    check(settingsTargetFps()==0&&!settingsVsync()&&!IsWindowState(FLAG_VSYNC_HINT),"default screen has unlimited FPS and VSync disabled");
+    settingsClick(785,338); // unlimited -> 30 FPS
+    check(settingsTargetFps()==30,"screen UI applies explicit 30 FPS limit");
+    settingsLoad();check(settingsTargetFps()==30,"explicit FPS limit survives reload");
+    settingsClick(785,338);settingsClick(785,338);settingsClick(785,338);
+    check(settingsTargetFps()==0,"screen UI cycles explicit caps back to unlimited");
+    settingsClick(785,277);check(settingsVsync()&&IsWindowState(FLAG_VSYNC_HINT),"screen UI applies explicit VSync");
+    settingsClick(785,277);check(!settingsVsync()&&!IsWindowState(FLAG_VSYNC_HINT),"screen UI disables VSync for uncapped play");
+
     key(KEY_ESCAPE);
     const int pcPort = findPort("pc1", "eth0"), swPort = findPort("sw1", "p1");
     if (pcPort >= 0 && swPort >= 0) {
@@ -298,8 +309,7 @@ int runUiAcceptance() {
               "PC-2 Manual button retains configured address, releases lease");
         std::vector<NetLine> lines;
         bool clear = false, close = false;
-        runCliCommand(pc2, "enable", lines, clear, close);
-        lines.clear();
+
         runCliCommand(pc2, "ipconfig", lines, clear, close);
         bool correctAddress = false;
         for (const auto &line : lines)

@@ -1,6 +1,7 @@
 #include "workshop.hpp"
 #include "parcels.hpp"
 #include "pc_carry.hpp"
+#include "assets3d.hpp"
 #include "parcels.hpp"
 #include "cabling.hpp"
 #include "servicebench.hpp"
@@ -436,7 +437,7 @@ bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true
         const Vector3 normal = rotateQuarter({0, 0, 1}, rot);
         if (t == PC) {
             machines[dev].parts.fill(false);
-            addPort(ident.c_str(), "eth0", localToWorld(p, rot, {0, -.12f, .25f}), normal);
+            addPort(ident.c_str(), "eth0", localToWorld(p, rot, PcTowerEthernetOffset), normal);
         } else if (t == Switch) {
             for (int i = 0; i < 8; i++)
                 addPort(ident.c_str(), fmt("p%d", i + 1).c_str(),
@@ -784,32 +785,32 @@ void boundsCollision(float &x, float &z, float a, float b, float c, float d) {
             z = d;
     }
 }
-void drawDesk(Vector3 p) {
-    DrawCube({p.x, .78f, p.z}, 2.1f, .07f, 1.15f, wood);
-    for (float dx : {-.94f, .94f})
-        for (float dz : {-.46f, .46f})
-            DrawCube({p.x + dx, .37f, p.z + dz}, .08f, .74f, .08f, metal);
+void drawDesk(Vector3 p,float yaw=0.f) {
+    worldDrawDesk(p,2.1f,1.15f,.815f,yaw);
 }
-void drawMonitor(Vector3 p, bool on, bool booted, Color light) {
-    DrawCube(p, .76f, .48f, .07f, metal);
-    DrawCube(vadd(p, {0, 0, .045f}), .69f, .40f, .012f,
-             on ? (booted ? Color{23, 60, 92, 255} : Color{61, 43, 20, 255}) : Color{12, 14, 20, 255});
-    if (on)
-        for (int i = 0; i < 4; i++)
-            DrawCube(vadd(p, {-.08f, .12f - i * .065f, .052f}), .40f - i * .055f, .018f, .006f, NC_CYAN);
-    DrawCube(vadd(p, {0, -.37f, 0}), .08f, .28f, .08f, metal);
-    DrawCube(vadd(p, {0, -.50f, 0}), .35f, .03f, .20f, metal);
-    DrawCube(vadd(p, {.31f, -.21f, .047f}), .025f, .012f, .008f, light);
+void drawMonitor(Vector3 p,bool on,bool booted,Color light,float yaw=0.f) {
+    worldDrawMonitor(p,.76f,.815f,yaw,on,booted,light,NC_CYAN);
 }
-void drawTower(Vector3 p, int d) {
-    DrawCube(p, .27f, .52f, .49f, metal);
-    DrawCube(vadd(p, {0, .15f, .254f}), .035f, .025f, .012f, workshopPowerLight(d));
-    if (machines[d].panel) {
-        DrawCube(vadd(p, {.145f, 0, 0}), .013f, .46f, .43f, {18, 28, 30, 255});
-        for (int i = 0; i < 7; i++)
-            if (machines[d].parts[i])
-                DrawCube(vadd(p, {.155f, -.19f + i * .055f, 0}), .02f, .041f, .30f, CABLE_PALETTE[i]);
+void drawTower(Vector3 p,int d,float yaw=0.f) {
+    // Same exact model/material/dimensions for every instance, including hand and service dock.
+    if(!pcCarryIsHeld(d))artContactShadow({p.x,p.y-.255f,p.z},.17f,.29f,.22f);
+    const bool modeled=drawAsset3D(machines[d].panel?"pc_open":"pc_case",p,{.27f,.52f,.49f},yaw);
+    rlPushMatrix();rlTranslatef(p.x,p.y,p.z);rlRotatef(yaw,0,1,0);
+    if(!modeled) {
+        DrawCube({0,0,0},.27f,.52f,.49f,metal);
+        DrawCube({0,0,-.249f},.24f,.45f,.008f,{31,37,44,255});
+        DrawCube({0,.03f,-.255f},.20f,.30f,.005f,{18,24,32,255});
+        for(int i=0;i<5;i++)DrawCube({0,.15f-i*.058f,-.260f},.17f,.008f,.004f,{73,83,94,255});
     }
+    DrawCube(PcTowerPowerOffset,.011f,.014f,.004f,workshopPowerLight(d));
+    // When the physical side panel is open, show the live installed parts; the service scene
+    // supplies the full exploded model instead while active.
+    if (machines[d].panel) {
+        DrawCube({.145f,0,0},.013f,.46f,.43f,{18,28,30,255});
+        for(int i=0;i<7;i++) if(machines[d].parts[i])
+            DrawCube({.155f,-.19f+i*.055f,0},.02f,.041f,.30f,CABLE_PALETTE[i]);
+    }
+    rlPopMatrix();
 }
 } // namespace
 
@@ -1177,27 +1178,28 @@ void workshopDrawWorld() {
     for (const auto &f : furniture) {
         if (!visible(f.pos, 2.4f) || (f.type==PC && pcCarryManaged(f.dev)))
             continue;
-        rlPushMatrix();
-        rlTranslatef(f.pos.x, f.pos.y, f.pos.z);
-        rlRotatef(f.rotation * 90.f, 0, 1, 0);
-        if (f.type == Desk)
-            drawDesk({0, 0, 0});
-        else if (f.type == Rack) {
-            DrawCube({0, 1, 0}, 1.05f, 2.f, .76f, metal);
-            DrawCube({0, 1, .39f}, .89f, 1.8f, .04f, {17, 23, 31, 255});
-            for (int j = 0; j < 8; j++)
-                DrawCube({0, .2f + j * .22f, .42f}, .86f, .03f, .04f, {70, 82, 94, 255});
-        } else if (f.type == PC)
-            drawTower({0, 0, 0}, f.dev);
-        else if (f.type == Monitor)
-            drawMonitor({0, 0, 0}, workshopDisplayOnline(f.dev), workshopDisplayBooted(f.dev),
-                        workshopMonitorLight(f.dev));
-        else if (f.type == Switch || f.type == Router) {
-            Vector3 size = itemSize(f.type);
-            DrawCube({0, 0, .4f}, size.x, size.y, size.z, {40, 49, 60, 255});
-            DrawCube({-size.x * .44f, .03f, .54f}, .03f, .025f, .01f, workshopPowerLight(f.dev));
+        const float yaw=f.rotation*90.f;
+        if(f.type==Desk)drawDesk(f.pos,yaw);
+        else if(f.type==Rack) {
+            Vector3 center=vadd(f.pos,{0,1,0});
+            if(!drawAsset3D("rack",center,{1.05f,2.f,.76f},yaw+180.f)) {
+                rlPushMatrix();rlTranslatef(f.pos.x,f.pos.y,f.pos.z);rlRotatef(yaw,0,1,0);
+                DrawCube({0,1,0},1.05f,2.f,.76f,metal);
+                for(int j=0;j<8;j++)DrawCube({0,.2f+j*.22f,.42f},.86f,.03f,.04f,{70,82,94,255});
+                rlPopMatrix();
+            }
+        } else if(f.type==PC)drawTower(f.pos,f.dev,yaw);
+        else if(f.type==Monitor)drawMonitor(f.pos,workshopDisplayOnline(f.dev),workshopDisplayBooted(f.dev),workshopMonitorLight(f.dev),yaw);
+        else if(f.type==Switch||f.type==Router) {
+            const Vector3 size=itemSize(f.type);
+            Vector3 center=localToWorld(f.pos,f.rotation,{0,0,.4f});
+            if(!drawAsset3D(f.type==Switch?"switch":"router",center,size,yaw+180.f)) {
+                rlPushMatrix();rlTranslatef(f.pos.x,f.pos.y,f.pos.z);rlRotatef(yaw,0,1,0);
+                DrawCube({0,0,.4f},size.x,size.y,size.z,{40,49,60,255});rlPopMatrix();
+            }
+            auto led=localToWorld(f.pos,f.rotation,{-size.x*.44f,.03f,.54f});
+            DrawSphereEx(led,.008f,4,8,workshopPowerLight(f.dev));
         }
-        rlPopMatrix();
         if (baseItem(f.type)) {
             // Every added modular bay includes a visibly mounted power distribution rail.
             float z = f.type == Desk ? -.53f : -.36f;
@@ -1248,8 +1250,8 @@ void workshopDrawWorld() {
             DrawLine3D({0, 0, .06f}, {0, 0, .35f}, c);
         } else if (placementItem == PC) {
             ghost({0, 0, 0}, .27f, .52f, .49f);
-            ghost({0, .15f, .25f}, .12f, .06f, .015f);
-            DrawLine3D({0, 0, .25f}, {0, 0, .55f}, c);
+            ghost({0, .15f, -.25f}, .12f, .06f, .015f);
+            DrawLine3D({0, 0, -.25f}, {0, 0, -.55f}, c);
         } else {
             ghost({0, 0, .4f}, size.x, size.y, size.z);
             DrawLine3D({0, 0, .55f}, {0, 0, .8f}, c);

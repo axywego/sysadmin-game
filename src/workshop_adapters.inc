@@ -94,9 +94,11 @@ bool workshopPcCarryDockFree(int dev,int support,Vector3 body,int rotation,std::
     }else {reason="У корпуса нет подходящей опоры.";return false;}
     reason.clear();return true;
 }
-void workshopPcDrawTower(int d,Vector3 pos,int rotation){
-    if(!pc(d)||(serviceActive()&&workshopPcAtBench(d)))return;rlPushMatrix();rlTranslatef(pos.x,pos.y,pos.z);rlRotatef(90.f*rotation,0,1,0);drawTower({0,0,0},d);rlPopMatrix();
+void workshopPcDrawTowerYaw(int d,Vector3 pos,float yaw){
+    if(!pc(d)||(serviceActive()&&workshopPcAtBench(d)))return;
+    drawTower(pos,d,yaw);
 }
+void workshopPcDrawTower(int d,Vector3 pos,int rotation){ workshopPcDrawTowerYaw(d,pos,90.f*rotation); }
 int workshopMonitorCount(){return (int)displays.size();}
 int workshopMonitorPc(int id){auto m=display(id);return m?m->pc:-1;}
 int workshopMonitorForPc(int d){if(!pc(d))return -1;if(benchScreen.pc==d)return benchMonitorId; for(int i=0;i<(int)displays.size();++i)if(displays[i].pc==d)return i;return -1;}
@@ -124,11 +126,12 @@ int monitorRot(int id){ for(const auto& f:furniture)if(f.type==Monitor&&f.dev==i
 Vector3 deviceJack(K k,int d){
     const auto p=gDevs[d].body; const int rot=deviceRot(d);
     if(pc(d)){
-        if(k==K::DeviceAC)return localToWorld(p,rot,{-.052f,-.112f,-.256f});
-        if(k==K::PCVideo)return localToWorld(p,rot,{.052f,.10f,-.256f});
-        return localToWorld(p,rot,{-.035f,.154f,.253f});
+        if(k==K::DeviceAC)return localToWorld(p,rot,PcTowerAcOffset);
+        if(k==K::PCVideo)return localToWorld(p,rot,PcTowerVideoOffset);
+        return localToWorld(p,rot,PcTowerPowerOffset);
     }
     const auto& kind=gDevs[d].kind;
+    if(kind=="printer") return localToWorld(p,rot,k==K::DevicePower?Vector3{.256f,.150f,-.168f}:Vector3{-.24f,-.12f,.235f});
     Vector3 offset = (kind=="switch"||kind=="router") ? Vector3{-.42f,.10f,.155f}
                    : (kind=="printer")? Vector3{-.38f,0,-.37f}: Vector3{.32f,.11f,.36f};
     if(k==K::DevicePower){offset.x+=.22f;offset.y+=.045f;}
@@ -137,9 +140,13 @@ Vector3 deviceJack(K k,int d){
     return localToWorld(p,rot,offset);
 }
 Vector3 monitorJack(K k,int id){auto* m=display(id);if(!m)return {};
-    Vector3 offset = k==K::MonitorAC?Vector3{-.245f,-.112f,-.060f}
-                    :k==K::MonitorVideo?Vector3{.222f,-.115f,-.060f}
-                    :k==K::MonitorPower?Vector3{.31f,-.206f,.058f}: Vector3{0,.023f,.057f};
+    // Measured positions in the normalized monitor mesh, scaled exactly as worldDrawMonitor.
+    const float w=id==benchMonitorId?.77f:(id<2?.86f:.76f);
+    const float top=id==benchMonitorId?PcServiceDesk.y:(id<2?.79f:.815f);
+    const float h=std::max(.50f,(m->pos.y-top)/.684f);
+    Vector3 offset=k==K::MonitorAC?Vector3{ .16f*w,-.204f*h,-.024f}
+                  :k==K::MonitorVideo?Vector3{-.10f*w,-.204f*h,-.024f}
+                  :k==K::MonitorPower?Vector3{-.395f*w,-.313f*h,.047f}:Vector3{0,0,.044f};
     return localToWorld(m->pos,monitorRot(id),offset);
 }
 }
@@ -164,7 +171,7 @@ void workshopCableJacks(std::vector<CableJack>& v){
     for(int i=0;i<(int)machines.size();++i){
         if(!valid(i)||pcCarryIsHeld(i))continue;
         const auto& m=machines[i]; const std::string label=gDevs[i].label+" · ";
-        auto front=rotateQuarter({0,0,1},deviceRot(i));auto rear=pc(i)?vmul(front,-1):front;
+        auto rear=rotateQuarter({0,0,1},deviceRot(i));auto front=(pc(i)||gDevs[i].kind=="printer")?vmul(rear,-1):rear;
         add(K::DeviceAC,i,deviceJack(K::DeviceAC,i),rear,label+"вход питания",m.outlet>=0,m.outlet>=0?K::Outlet:NoJack,m.outlet);
         linkOutlet(m.outlet,K::DeviceAC,i);
         add(K::DevicePower,i,deviceJack(K::DevicePower,i),front,label+"кнопка питания",m.on);

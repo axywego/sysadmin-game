@@ -12,3 +12,6 @@ void drawWorld(float time, int hover, int pending);  // вся 3D-сцена
 bool worldPlacementFree(float x0, float z0, float x1, float z1);
 
 void worldDrawCable(Vector3 a, Vector3 b, Color color);
+
+void worldDrawDesk(Vector3 floorCenter, float width, float depth, float topY, float yaw);
+void worldDrawMonitor(Vector3 panel, float width, float topY, float yaw, bool powered, bool booted, Color light, Color foreground = NC_CYAN);

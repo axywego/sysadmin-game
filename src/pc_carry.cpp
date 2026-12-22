@@ -19,6 +19,17 @@ struct DockState {
 };
 std::map<int, DockState> docked;
 int held = -1, heldRotation = 0;
+Vector3 pickupAnchor{};
+double pickupAt=-1, turnAt=-1;
+float yawStart=0.f,yawGoal=0.f;
+constexpr double pickupSeconds=.22, turnSeconds=.16;
+float ease(double t) { const float x=clampf(static_cast<float>(t),0,1); return x*x*(3.f-2.f*x); }
+float visualYaw() { return yawStart+(yawGoal-yawStart)*ease((gTime-turnAt)/turnSeconds); }
+void startTurn() { yawStart=visualYaw(); yawGoal+=90.f; turnAt=gTime; heldRotation=(heldRotation+1)%4; }
+void initializeMotion(Vector3 from,int rot,bool animatePickup) {
+    pickupAnchor=from;pickupAt=animatePickup?gTime:gTime-pickupSeconds;
+    yawStart=yawGoal=rot*90.f;turnAt=gTime-turnSeconds;
+}
 struct Preview { bool target = false, valid = false; int support = -1, rot = 0; Vector3 pos{}; std::string reason; };
 Preview preview;
 constexpr float halfWidth=.135f, halfDepth=.245f, halfHeight=.26f, carryReach=3.0f;
@@ -69,7 +80,7 @@ void relocate(int d,int support,Vector3 pos,int rot) {
         if(p<0||p>=(int)gPorts.size()) continue;
         auto& port=gPorts[p];
         if(port.parent>=0)continue;
-        port.pos=vadd(pos,rotate({0,-.12f,halfDepth+.005f},rot));
+        port.pos=vadd(pos,rotate(PcTowerEthernetOffset,rot));
         port.normal=rotate({0,0,1},rot);
     }
     docked[d]={support,rot,pos,false};
@@ -109,10 +120,16 @@ void ghost(Vector3 p,int rot,bool valid) {
     Color c=valid?NC_GREEN:NC_RED;
     DrawCube(p,size.x,size.y,size.z,ColorAlpha(c,.21f));
     DrawCubeWires(p,size.x+.01f,size.y+.01f,size.z+.01f,c);
+    // Mechanical front (opposite Ethernet); an arrow on top identifies the actual final yaw.
+    Vector3 top=vadd(p,{0,halfHeight+.025f,0});
+    const Vector3 tip=vadd(top,rotate({0,0,-halfDepth-.075f},rot));
+    DrawLine3D(top,tip,c);
+    DrawLine3D(tip,vadd(top,rotate({-.055f,0,-halfDepth+.008f},rot)),c);
+    DrawLine3D(tip,vadd(top,rotate({ .055f,0,-halfDepth+.008f},rot)),c);
 }
 }
 
-void pcCarryReset() { docked.clear();held=-1;heldRotation=0;preview={}; }
+void pcCarryReset() { docked.clear();held=-1;heldRotation=0;preview={};initializeMotion({},0,false); }
 bool pcCarryActive() {return pc(held);}
 bool pcCarryIsHeld(int dev) {return pcCarryActive()&&held==dev;}
 bool pcCarryManaged(int dev) {return pcCarryIsHeld(dev)||docked.find(dev)!=docked.end();}
@@ -126,6 +143,7 @@ int pcCarryBenchDev() {
     return -1;
 }
 int pcCarryRotation(int dev) {
+    if(pcCarryIsHeld(dev))return heldRotation;
     auto it=docked.find(dev);if(it!=docked.end()) return it->second.rotation;
     if(pc(dev))for(int pi:gDevs[dev].ports) if(pi>=0&&pi<(int)gPorts.size()&&gPorts[pi].parent<0) {
         const auto n=gPorts[pi].normal;
@@ -148,13 +166,14 @@ bool pcCarryBegin(int dev,std::string* reason) {
     for(int i:gDevs[dev].ports) if(i>=0&&i<(int)gPorts.size()&&gPorts[i].link>=0) {
         report(reason,"Отсоедините все Ethernet-кабели, даже неактивные.");return false;
     }
-    heldRotation=pcCarryRotation(dev);held=dev;preview={};
+    heldRotation=pcCarryRotation(dev);held=dev;preview={};initializeMotion(gDevs[dev].body,heldRotation,true);
     gPending=-1;gHover=-1;gHoverDev=-1;
     return true;
 }
 bool pcCarryAcceptNewCase(int dev) {
     if(!pcCarryBegin(dev))return false;
     pcCarryMarkSeedDetached(dev);
+    initializeMotion(gDevs[dev].body,heldRotation,false);
     return true;
 }
 bool pcCarryPlace(int support,Vector3 pos,int rotation,std::string* reason) {
@@ -171,38 +190,29 @@ bool pcCarryHandleG() {
         return true;
     }
     preview=aim();std::string why;
+    if(gTime-turnAt<turnSeconds || gTime-pickupAt<pickupSeconds) {addToast("Завершите движение системного блока.",NC_DIM);return true;}
     if(preview.valid&&pcCarryPlace(preview.support,preview.pos,preview.rot,&why))addToast("Системный блок установлен на стол.",NC_GREEN);
     else addToast(why.empty()?preview.reason:why,NC_AMBER);
     return true;
 }
-void pcCarryUpdate() {if(pcCarryActive()){if(IsKeyPressed(KEY_R))heldRotation=normRot(heldRotation+1);preview=aim();}}
+void pcCarryUpdate() {if(pcCarryActive()){if(IsKeyPressed(KEY_R))startTurn();preview=aim();}}
 void pcCarryDrawWorld() {
-    // Permanent ESD service bench: open top, feet, tool mat and underside power rail.
-    const Vector3 p=PcServiceDesk; const Color metal{60,71,82,255}, surface{48,80,74,255};
-    DrawCube({p.x,p.y-.035f,p.z},2.45f,.07f,1.10f,surface);
-    DrawCube({p.x+.48f,p.y+.002f,p.z},1.20f,.014f,.92f,{27,52,48,255});
-    for(float x:{-1.11f,1.11f})for(float z:{-.46f,.46f})DrawCube({x,.37f,p.z+z},.08f,.74f,.08f,metal);
-    DrawCube({0,.16f,p.z-.51f},1.70f,.10f,.13f,metal);
-    const Vector3 m=PcServiceMonitor;
-    DrawCube({m.x,.83f,m.z},.37f,.03f,.23f,metal);
-    DrawCube({m.x,.98f,m.z},.07f,.29f,.07f,metal);
-    DrawCube(m,.77f,.48f,.07f,{31,37,44,255});
-    const bool lit=workshopDisplayOnline(-2), boot=workshopDisplayBooted(-2);
-    DrawCube(vadd(m,{0,0,.041f}),.70f,.41f,.012f,lit?Color{14,47,45,255}:Color{12,18,23,255});
-    if(lit&&boot) {
-        DrawCube(vadd(m,{-.02f,.14f,.049f}),.61f,.026f,.004f,{92,180,158,255});
-        for(int i=0;i<4;i++)DrawCube(vadd(m,{-.10f,.07f-i*.065f,.049f}),.35f+(i%2)*.12f,.014f,.004f,{91,153,131,255});
-    }
-    DrawCube(vadd(m,{.34f,-.21f,.048f}),.020f,.010f,.008f,workshopMonitorLight(-2));
+    // Same desk and independent powered monitor models are used at the service bench.
+    const Vector3 p=PcServiceDesk;
+    worldDrawDesk(p,2.45f,1.10f,p.y,0.f);
+    DrawCube({p.x+.48f,p.y+.006f,p.z},1.20f,.014f,.92f,{27,52,48,255});
+    DrawCube({0,.16f,p.z-.51f},1.70f,.10f,.13f,{60,71,82,255});
+    worldDrawMonitor(PcServiceMonitor,.77f,p.y,0.f,workshopDisplayOnline(-2),workshopDisplayBooted(-2),workshopMonitorLight(-2),{92,180,158,255});
     for(const auto& e:docked)if(pc(e.first)&&!pcCarryIsHeld(e.first)&&!e.second.detached)workshopPcDrawTower(e.first,e.second.pos,e.second.rotation);
     if(pcCarryActive()) {
         if(preview.target)ghost(preview.pos,preview.rot,preview.valid);
         const Camera3D cam=playerCamera();Vector3 f=playerForward();Vector3 h{f.x,0,f.z};
         float m=vlen(h);h=m>.01f?vmul(h,1/m):Vector3{0,0,-1};Vector3 right{-h.z,0,h.x};
         // Keep the carried crate low and close, not blocking the crosshair.
-        Vector3 p=vadd(cam.position,vadd(vmul(h,.65f),vadd(vmul(right,.30f),{0,-.53f,0})));
-        int worldRot=(int)std::lround(std::atan2(h.x,h.z)/1.57079632679f);
-        workshopPcDrawTower(held,p,normRot(worldRot+heldRotation));
+        Vector3 hand=vadd(cam.position,vadd(vmul(h,.65f),vadd(vmul(right,.30f),{0,-.53f,0})));
+        const float k=ease((gTime-pickupAt)/pickupSeconds);
+        const Vector3 p=vadd(vmul(pickupAnchor,1.f-k),vmul(hand,k));
+        workshopPcDrawTowerYaw(held,p,visualYaw());
     }
 }
 void pcCarryDrawHud() {
@@ -227,7 +237,7 @@ bool pcCarryRead(const std::string& line) {
     int d=findDevice(id.c_str());if(!pc(d))return false;
     if(key=="workshop_carry_held") {
         int r;if(!(in>>r)||r<0||r>3||pcCarryActive())return false;
-        held=d;heldRotation=r;preview={};return true;
+        held=d;heldRotation=r;preview={};initializeMotion(gDevs[d].body,r,false);return true;
     }
     int support,rotation;Vector3 p{};
     if(!(in>>support>>rotation>>p.x>>p.y>>p.z))return false;
@@ -247,9 +257,18 @@ int pcCarryTests() {
     check(!pcCarryBegin(d,&why),"inactive Ethernet cable still blocks pickup");
     disconnectPort(port);
     check(pcCarryBegin(d,&why)&&pcCarryIsHeld(d)&&pcCarryManaged(d),"physical PC lifted without changing identity");
+    const double originalTime=gTime;
+    const float originalYaw=visualYaw();const float originalCameraYaw=gPlayer.yaw;
+    gPlayer.yaw+=1.2f;
+    check(std::abs(visualYaw()-originalYaw)<.001f,"held case preserves world yaw while camera turns");
+    startTurn();check(std::abs(visualYaw()-originalYaw)<.001f,"explicit quarter-turn starts continuously");
+    gTime+=turnSeconds*.5;const float during=visualYaw();
+    check(during>originalYaw&&during<originalYaw+90.f,"quarter-turn eases halfway instead of snapping");
+    gTime+=turnSeconds;check(std::abs(visualYaw()-originalYaw-90.f)<.01f&&heldRotation==1&&pcCarryRotation(d)==1,"held and ghost target agree on quarter-turn");
+    gTime=originalTime;gPlayer.yaw=originalCameraYaw;
     check(!pcCarryPlace(PcDeskService,{3,0,-4.25f},0,&why)&&pcCarryActive(),"outside tabletop rejected");
     check(pcCarryPlace(PcDeskService,{.60f,0,-4.25f},1,&why)&&pcCarryBenchDev()==d&&!pcCarryActive(),"service desk docking");
-    check(gPorts[port].normal.x>.9f&&std::abs(gPorts[port].pos.x-gDevs[d].body.x-.25f)<.01f&&findDevice("pc1")==d,"rotated physical port, same device ID");
+    check(gPorts[port].normal.x>.9f&&vlen(vsub(gPorts[port].pos,vadd(gDevs[d].body,rotate(PcTowerEthernetOffset,1))))<.001f&&findDevice("pc1")==d,"rotated physical port, same device ID");
     check(pcCarryOccupied({.3f,-4.5f,.9f,-4.f}),"dock footprint blocks overlap");
     std::ostringstream saved;pcCarryWrite(saved);
     pcCarryReset();std::istringstream lines(saved.str());std::string line;

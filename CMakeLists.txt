@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(SysAdminGame VERSION 0.7.0 LANGUAGES C CXX)
+project(SysAdminGame VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +28,7 @@ endif()
 file(GLOB extra_sources CONFIGURE_DEPENDS
     "src/workshop*.cpp" "src/settings*.cpp" "src/*_tests.cpp")
 add_executable(sao
-    main.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
+    main.cpp src/assets3d.cpp src/flex_cable.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
     src/network.cpp src/cli.cpp src/config.cpp src/tickets.cpp
     src/world.cpp src/player.cpp src/app.cpp src/ui.cpp src/laptop.cpp src/selftest.cpp
     ${extra_sources}
@@ -63,6 +63,8 @@ if(BUILD_TESTING)
     set_tests_properties(sao.selftest PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
     option(SAO_ENABLE_UI_TEST "Include the hidden-window game input test (requires an available graphics context)" OFF)
     if(SAO_ENABLE_UI_TEST)
+        add_test(NAME sao.art-acceptance COMMAND sao --art-test)
+        set_tests_properties(sao.art-acceptance PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
         add_test(NAME sao.ui-acceptance COMMAND sao --ui-test)
         set_tests_properties(sao.ui-acceptance PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
     endif()

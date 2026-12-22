@@ -340,7 +340,7 @@ void resetPanelContents(int dev) {
     sTermLines.clear(); sTermScroll = 0; sInput.clear(); sHistPos = -1; sHist.clear();
     if (dev >= 0 && dev < (int)gDevs.size() && panelInteractive()) {
         termPush({fmt("%s · локальный терминал", gDevs[dev].label.c_str()), NC_CYAN});
-        termPush({"CLI в стиле Cisco IOS: enable → configure terminal → interface <имя>. help — команды.", NC_DIM});
+        termPush({devIsEndDevice(dev)?"Терминал ПК: ipconfig, ping, nslookup. help — команды.":"CLI в стиле Cisco IOS: enable → configure terminal → interface <имя>. help — команды.", NC_DIM});
         termPush({"ipconfig — адреса и интерфейсы; show running-config — конфигурация.", NC_DIM});
         termPush({"", NC_WHITE});
     }
@@ -830,7 +830,7 @@ void DrawDeviceOverview(const DeviceInfo& D, const PanelLayout& L) {
         ? "L2-коммутатор с VLAN/trunk. Терминал (Tab): enable → configure terminal → vlan / interface switchport"
         : (D.kind == "router")
         ? "Приложения: DHCP-пулы, журнал, заявки, веб-панель · Терминал: enable → configure terminal → ip route / interface"
-        : "Приложения: Сетевые настройки, журнал DHCP, заявки, веб-панель · Терминал: enable → configure terminal";
+        : "Приложения: сетевые настройки, журнал DHCP, заявки, веб-браузер и терминал: ipconfig / ping / nslookup";
     if (y + 8 < tipY) DrawStr(gFontReg, 13, tip, bx, tipY, {118, 140, 166, 240});
 }
 
@@ -924,7 +924,7 @@ void DrawAppsList(const PanelLayout& L, int dev) {
             else sub += p.name + ": " + (p.dhcp ? "авто, нет адреса" : "нет IP");
         }
         DrawAppCard(L, 0, "NET", "Сетевые настройки", sub, NC_GREEN);
-        DrawAppCard(L, 1, "CLI", "Терминал", "enable → configure terminal → interface / ip address · ping · ipconfig", NC_CYAN);
+        DrawAppCard(L, 1, "CLI", "Терминал ПК", "ipconfig · ip set · ping · nslookup", NC_CYAN);
     }
     DrawAppCard(L, 2, "LOG", "Журнал DHCP", logSub, NC_VIOL);
     DrawAppCard(L, 3, "TKT", "Заявки", ticketsSub, done == total ? NC_GREEN : NC_AMBER);
@@ -1735,7 +1735,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
             {settingsKeyName(A::Use) + " / ЛКМ", "Наведи прицел на первый, затем второй свободный Ethernet-порт."},
             {settingsKeyName(A::Cut), "Убрать Ethernet-кабель. ПКМ отменяет выбор первого разъёма."},
             {settingsKeyName(A::Device), "Открыть монитор или панель сетевого устройства под прицелом."},
-            {settingsKeyName(A::Laptop), "Удалённая диагностика: devices → connect pc1 → enable. Только CLI, без рабочего стола."},
+            {settingsKeyName(A::Laptop), "Удалённая диагностика: devices → connect pc1 → ipconfig. Для SW/R — enable."},
             {"O / E / G / B", "Магазин / открыть коробку / взять или положить / в инвентарь."},
             {"F2", "База знаний. H — сервис установленного на верстаке ПК, T — монтаж."},
             {"F1 / Esc", "Справка / пауза. В паузе: чувствительность, управление и экран."},
@@ -1817,17 +1817,18 @@ int uiLogicTests() {
         check(sPanelTab==0,"desktop About icon opens hardware information");
         cliResetAll();
         const auto initialPrompt=cliPrompt(localPc);
+        const auto initialHostname=gDevs[localPc].hostname;
         // Legacy monitor records are retained as a physical state input to the simulation.
         workshopRead(fmt("workshop_monitor %d -1 %d 0",monitor,localPc));
-        uiPanelSetTab(2); uiPanelExecute("enable");
+        uiPanelSetTab(2); uiPanelExecute("hostname should-not-change");
         check(workshopMonitorState(monitor)==MonitorState::Off && !uiPanelDesktopReady() &&
-              sPanelTab==1 && cliPrompt(localPc)==initialPrompt,"power loss blocks existing desktop tab and local CLI");
+              sPanelTab==1 && cliPrompt(localPc)==initialPrompt && gDevs[localPc].hostname==initialHostname,"power loss blocks existing desktop tab and local CLI");
         workshopRead(fmt("workshop_monitor %d %d -1 1",monitor,outlet));
         uiOpenMonitor(monitor);
         check(uiPanelOpen() && workshopMonitorState(monitor)==MonitorState::NoSignal &&
               !uiPanelDesktopReady() && uiPanelDev()==-1,"powered disconnected display is no-signal, not a desktop");
-        uiPanelSetTab(2); uiPanelExecute("enable");
-        check(sPanelTab==1 && cliPrompt(localPc)==initialPrompt,"unplugged display cannot open terminal or dispatch command");
+        uiPanelSetTab(2); uiPanelExecute("hostname should-not-change");
+        check(sPanelTab==1 && cliPrompt(localPc)==initialPrompt && gDevs[localPc].hostname==initialHostname,"unplugged display cannot open terminal or dispatch command");
         uiClosePanel(); uiOpenPanel(localPc);
         check(!uiPanelOpen(),"opening PC directly cannot bypass missing video cable");
         workshopRead(fmt("workshop_monitor %d %d %d 1",monitor,outlet,localPc));
@@ -1848,9 +1849,9 @@ int uiLogicTests() {
             std::string missingDisk;
             for (const auto& field:fields) { if (!missingDisk.empty()) missingDisk+=' '; missingDisk+=field; }
             workshopRead(missingDisk);
-            uiPanelSetTab(2); uiPanelExecute("enable");
+            uiPanelSetTab(2); uiPanelExecute("hostname should-not-change");
             check(workshopMonitorState(monitor)==MonitorState::Bios && !uiPanelDesktopReady() &&
-                  cliPrompt(localPc)==initialPrompt,"POST without SSD shows BIOS, blocks all local OS actions");
+                  cliPrompt(localPc)==initialPrompt && gDevs[localPc].hostname==initialHostname,"POST without SSD shows BIOS, blocks all local OS actions");
             workshopRead(original);
             uiOpenMonitor(monitor);
             check(uiPanelDesktopReady(),"restoring storage restores interactive desktop");

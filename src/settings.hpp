@@ -6,6 +6,8 @@ int settingsKey(GameAction a);
 std::string settingsKeyName(GameAction a);
 float settingsSensitivity();
 float settingsFov();
+int settingsTargetFps();
+bool settingsVsync();
 void settingsLoad();
 void settingsApply();
 void settingsOpen();

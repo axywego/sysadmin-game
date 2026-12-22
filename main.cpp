@@ -1,3 +1,4 @@
+#include "assets3d.hpp"
 // main.cpp — точка входа: разбор аргументов, самопроверка сетевой логики и главный цикл.
 // Вся игровая логика разнесена по модулям в src/ (см. README.md).
 #include "core.hpp"
@@ -64,6 +65,8 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
+        if(a=="--art-test")return runArtAcceptance(nullptr);
+        if(a=="--art-gallery" && i+1<argc)return runArtAcceptance(argv[i+1]);
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
         else if (a == "--shot-size" && i + 2 < argc) { shotWidth = std::clamp(atoi(argv[++i]),960,3840); shotHeight = std::clamp(atoi(argv[++i]),540,2160); }
         else if (a == "--view" && i + 1 < argc) view = argv[++i];
@@ -236,6 +239,7 @@ int main(int argc, char** argv) {
             samples[(size_t)std::ceil(samples.size() * .95)-1]);
     }
     if (!gShotMode) EnableCursor();
+    unloadAssets3D();
     CloseWindow();
     return 0;
 }
