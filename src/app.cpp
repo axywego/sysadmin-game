@@ -1,0 +1,84 @@
+// app.cpp — игровое взаимодействие с миром: выбор/соединение портов, F, ноутбук, справка.
+#include "app.hpp"
+#include "ui.hpp"
+#include "world.hpp"
+
+void addToast(const std::string& text, Color color) {
+    gToasts.push_back({text, gTime, color});
+    if (gToasts.size() > 4) gToasts.erase(gToasts.begin());
+}
+
+void updateInteraction() {
+    bool pressUse    = IsKeyPressed(KEY_E) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool pressCut    = IsKeyPressed(KEY_X);
+    bool pressCancel = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) || IsKeyPressed(KEY_Q);
+
+    if (IsKeyPressed(KEY_F1)) uiToggleHelp();
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        if (gPending >= 0) {
+            gPending = -1;
+            addToast("Выбор отменён", {150, 168, 190, 255});
+        } else {
+            gQuit = true;
+        }
+    }
+
+    // Ноутбук можно достать в любой момент, когда открыт только мир (не справка / не окно).
+    if (!uiHelpOpen() && (IsKeyPressed(KEY_L) || IsKeyPressed(KEY_GRAVE))) {
+        uiOpenLaptop();
+        return;
+    }
+
+    if (uiHelpOpen()) {
+        if (pressUse || pressCancel) uiCloseHelp();
+        return;
+    }
+
+    // F — открыть окно устройства под прицелом (обзор / приложения / терминал)
+    if (IsKeyPressed(KEY_F) && gHoverDev >= 0) {
+        uiOpenPanel(gHoverDev);
+        return;
+    }
+
+    // C — достать ноутбук и сразу подключиться к устройству под прицелом
+    if (IsKeyPressed(KEY_C) && gHoverDev >= 0) {
+        uiOpenLaptop();
+        uiLaptopExecute("connect " + gDevs[gHoverDev].id);
+        return;
+    }
+
+    if (pressCancel && gPending >= 0) {
+        addToast("Выбор отменён: " + portTitle(gPending), {150, 168, 190, 255});
+        gPending = -1;
+        return;
+    }
+
+    if (pressUse && gHover >= 0) {
+        Port& h = gPorts[gHover];
+        if (gPending < 0) {
+            if (h.link < 0) {
+                gPending = gHover;
+                addToast("Выбран " + portTitle(gHover) + " — теперь выбери второй порт", {110, 230, 255, 255});
+            } else {
+                addToast("Порт " + portTitle(gHover) + " занят — нажми X, чтобы отключить кабель", {255, 190, 90, 255});
+            }
+        } else if (gHover == gPending) {
+            gPending = -1;
+        } else if (h.link >= 0) {
+            addToast("Порт " + portTitle(gHover) + " уже занят", {255, 190, 90, 255});
+        } else {
+            std::string a = portTitle(gPending), b = portTitle(gHover);
+            if (connectPorts(gPending, gHover)) {
+                gPending = -1;
+                addToast("Соединено: " + a + "  ↔  " + b, {96, 240, 142, 255});
+            }
+        }
+    }
+
+    if (pressCut && gHover >= 0 && gPorts[gHover].link >= 0) {
+        std::string txt = "Отключено: " + portTitle(gHover) + "  ↔  " + portTitle(gPorts[gHover].link);
+        disconnectPort(gHover);
+        if (gPending == gHover) gPending = -1;
+        addToast(txt, {255, 190, 90, 255});
+    }
+}
