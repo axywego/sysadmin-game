@@ -12,6 +12,10 @@
 #include "tickets.hpp"
 #include "settings.hpp"
 #include "workshop.hpp"
+#include "parcels.hpp"
+#include "servicebench.hpp"
+#include "cabling.hpp"
+#include "pc_carry.hpp"
 #include "render.hpp"
 #include "benchmark_scene.hpp"
 #include <numeric>
@@ -181,10 +185,10 @@ int main(int argc, char** argv) {
         gameInputTick(static_cast<float>(elapsed));
         if (!settingsIsOpen()) {
             gTime += elapsed;
-            dhcpTick();
+            dhcpTick(); parcelsTick(static_cast<float>(std::min(elapsed,.10)));
             if (gTime - lastTicketCheck > 0.4) { lastTicketCheck = gTime; ticketsRefresh(); }
         }
-        Camera3D cam = playerCamera();
+        Camera3D cam = serviceActive()?serviceCamera():playerCamera();
         Vector3 fwd = playerForward();
 
         BeginDrawing();
@@ -193,12 +197,15 @@ int main(int argc, char** argv) {
         if (!settingsIsOpen()) {
             BeginMode3D(cam);
             drawWorld((float)gTime, gHover, gPending);
+            parcelsDrawWorld(); cablingDrawWorld(); if(serviceActive()) serviceDrawWorld();
             EndMode3D();
         }
-        if (settingsIsOpen()) settingsDraw();
+        if (serviceActive()) serviceDrawHud();
+        else if (settingsIsOpen()) settingsDraw();
         else if (workshopIsOpen()) workshopDrawOverlay();
         else if (workshopPlacementActive()) workshopPlacementHud();
-        else drawHud(cam, fwd);
+        else if(pcCarryActive())pcCarryDrawHud();
+        else {drawHud(cam, fwd); if (!uiHelpOpen() && !uiPanelOpen() && !uiLaptopOpen()){cablingDrawHud(); parcelsDrawHud();}}
         // Keep the frame meter out of the existing top-left HUD card.
         if (!settingsIsOpen() && !workshopIsOpen() && !uiPanelOpen() && !uiLaptopOpen()) DrawFPS(GetScreenWidth() - 105, GetScreenHeight() - 32);
         EndDrawing();

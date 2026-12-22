@@ -5,6 +5,10 @@
 #include "world.hpp"
 #include "player.hpp"
 #include "workshop.hpp"
+#include "parcels.hpp"
+#include "cabling.hpp"
+#include "servicebench.hpp"
+#include "pc_carry.hpp"
 
 void addToast(const std::string& text, Color color) {
     gToasts.push_back({text, gTime, color});
@@ -42,7 +46,9 @@ void updateInteraction() {
 
     // F — открыть окно устройства под прицелом (обзор / приложения / терминал)
     if (IsKeyPressed(settingsKey(GameAction::Device)) && gHoverDev >= 0) {
-        uiOpenPanel(gHoverDev);
+        if (gDevs[gHoverDev].kind=="pc"){
+            addToast("Наведите прицел на экран подключённого монитора и нажмите F.",NC_AMBER);
+        } else uiOpenPanel(gHoverDev);
         return;
     }
 
@@ -94,12 +100,13 @@ void gameInputTick(float dt) {
     const bool panel = uiPanelOpen(), laptop = uiLaptopOpen(), placing = workshopPlacementActive();
     bool consumed = false;
     if (!gShotMode) {
-        if (settingsIsOpen()) { settingsUpdate(); consumed = true; }
+        if (serviceActive()) { serviceUpdate(dt); consumed = true; }
+        else if (settingsIsOpen()) { settingsUpdate(); consumed = true; }
         else if (workshopIsOpen()) { workshopUpdate(); consumed = true; }
         else if (panel) { uiUpdatePanel(); consumed = true; }
         else if (laptop) { uiUpdateLaptop(); consumed = true; }
         else if (!placing && uiHelpOpen() && IsKeyPressed(KEY_ESCAPE)) { uiCloseHelp(); consumed = true; }
-        else if (!placing && !uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
+        else if (!placing && !cablingHasPending() && !uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
         else if (!placing && !uiHelpOpen() && IsKeyPressed(KEY_F2)) { settingsOpenKnowledge(); consumed = true; }
     }
     bool world = !consumed && !panel && !laptop && !settingsIsOpen() && !workshopIsOpen();
@@ -107,7 +114,10 @@ void gameInputTick(float dt) {
     playerUpdate(std::min(0.05f, dt), inputOk, inputOk);
     Camera3D cam = playerCamera();
     Vector3 fwd = playerForward();
-    if (world && placing) {
+    if (world && pcCarryActive()) {
+        gHover=gHoverDev=gPending=-1; pcCarryUpdate();
+        if (!gShotMode && IsKeyPressed(KEY_G)) pcCarryHandleG();
+    } else if (world && placing) {
         // Walking and looking still work, but the placement confirm cannot operate Ethernet or open a panel.
         gHover = gHoverDev = gPending = -1;
         if (!gShotMode) workshopPlacementUpdate();
@@ -115,8 +125,14 @@ void gameInputTick(float dt) {
         gHover = uiHelpOpen() ? -1 : pickHover(cam, fwd);
         gHoverDev = uiHelpOpen() ? -1 : pickHoverDevice(cam, fwd, gHover);
         if (!gShotMode) {
-            if (!uiHelpOpen()) workshopUpdate();
-            if (!workshopIsOpen()) updateInteraction();
+            if(!uiHelpOpen()){
+                if(IsKeyPressed(KEY_T) && workshopDeployHeldCase()){addToast("Корпус в руках. Наведите на сервисный стол и нажмите G.", NC_GREEN);return;}
+                if (parcelsInput()) return;
+                if (IsKeyPressed(KEY_G) && pcCarryHandleG()) return;
+                if(cablingUpdate(cam,fwd,gHover,gPending)) return;
+                workshopUpdate();
+            }
+            if (!workshopIsOpen() && !serviceActive() && !workshopPlacementActive()) updateInteraction();
         }
     } else { gHover = -1; gHoverDev = -1; }
 }

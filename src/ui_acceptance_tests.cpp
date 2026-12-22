@@ -1,9 +1,14 @@
 #include "app.hpp"
+#include "parcels.hpp"
 #include "config.hpp"
 #include "player.hpp"
 #include "settings.hpp"
 #include "ui.hpp"
 #include "workshop.hpp"
+#include "parcels.hpp"
+#include "servicebench.hpp"
+#include "cabling.hpp"
+#include "pc_carry.hpp"
 #include "world.hpp"
 #include <chrono>
 #include <filesystem>
@@ -26,21 +31,24 @@ void frame() {
     if (!settingsIsOpen()) {
         gTime += 1.0 / 60.0;
         dhcpTick();
+        parcelsTick(1.f/60.f);
     }
-    Camera3D cam = playerCamera();
+    Camera3D cam = serviceActive()?serviceCamera():playerCamera();
     BeginDrawing();
     ClearBackground({8, 10, 16, 255});
     BeginMode3D(cam);
     drawWorld((float)gTime, gHover, gPending);
+            parcelsDrawWorld(); cablingDrawWorld(); if(serviceActive()) serviceDrawWorld();
     EndMode3D();
-    if (settingsIsOpen())
+    if(serviceActive()) serviceDrawHud();
+    else if (settingsIsOpen())
         settingsDraw();
     else if (workshopIsOpen())
         workshopDrawOverlay();
     else if (workshopPlacementActive())
         workshopPlacementHud();
-    else
-        drawHud(cam, playerForward());
+    else if(pcCarryActive())pcCarryDrawHud();
+    else {drawHud(cam,playerForward()); if(!uiHelpOpen()&&!uiPanelOpen()&&!uiLaptopOpen()){cablingDrawHud();parcelsDrawHud();}}
     EndDrawing();
 }
 void key(int k) {
@@ -273,13 +281,14 @@ int runUiAcceptance() {
     const bool topology = connectByName("pc2", "eth0", "sw1", "p3") && connectByName("r1", "lan1", "sw1", "p4");
     check(topology && pc2 >= 0 && pc2Port >= 0, "setup isolated LAN for network settings GUI");
     if (topology && pc2 >= 0 && pc2Port >= 0) {
-        const auto p = gDevs[pc2].body;
+        std::vector<CableJack> sockets; workshopCableJacks(sockets);
+        auto it=std::find_if(sockets.begin(),sockets.end(),[](auto& j){return j.id==1&&j.kind==CableJackKind::MonitorScreen;});
+        const auto p=it==sockets.end()?gDevs[pc2].body:it->pos;
         playerSetPose(p.x, p.z + 1.4f, p.x, p.y, p.z);
         frame();
         key(settingsKey(GameAction::Device));
         check(uiPanelOpen() && uiPanelDev() == pc2, "aim and F opens PC-2 panel");
-        clickAt(540, 220); // Apps tab
-        clickAt(500, 340); // Network settings app
+        key(KEY_ONE); // actual desktop application shortcut
         clickAt(630, 382); // DHCP auto mode
         const auto lease = gPorts[pc2Port].ip;
         check(gPorts[pc2Port].dhcp && portHasDhcpLease(pc2Port) && lease != 0,
@@ -301,28 +310,29 @@ int runUiAcceptance() {
         key(KEY_ESCAPE);
         check(!uiPanelOpen(), "Esc backs out of network settings and closes PC panel");
     }
-    key(KEY_O);
-    check(workshopIsOpen(), "O opens shop");
-    workshopClick(0);
-    check(stateLine("workshop_delivery 0 1") && stateLine("workshop_stock 0 0"),
-          "shop click creates physical delivery, not instant inventory");
-    workshopClick(14);
-    workshopClick(12);
-    check(stateLine("workshop_delivery 14 1") && stateLine("workshop_delivery 12 1"),
-          "shop orders a desk and a new PC");
+    key(KEY_O);check(workshopIsOpen(),"O opens categorized shop");
+    workshopClick(0); // category Components
+    workshopClick(1);check(parcelsDeliveredCount(0)==1&&stateLine("workshop_stock 0 0"),"components category order creates individual physical box");
+    workshopClick(0);workshopClick(0); // Cables -> PC and peripherals
+    workshopClick(1); // PC
+    workshopClick(0);workshopClick(1); // Furniture/network -> desk
+    check(parcelsDeliveredCount(14)==1&&parcelsDeliveredCount(12)==1,"shop orders desk and PC parcels");
     key(KEY_ESCAPE);
-    check(!workshopIsOpen(), "Esc closes shop");
-    gPlayer.feet = {0, 0, -1.0f};
-    key(KEY_T);
-    workshopClick(0);
-    check(stateLine("workshop_delivery 0 1"), "cannot collect an order away from delivery table");
-    key(KEY_ESCAPE);
-    gPlayer.feet = {0, 0, 3.8f};
-    key(KEY_T);
-    workshopClick(0);
-    check(stateLine("workshop_delivery 0 0") && stateLine("workshop_stock 0 1"),
-          "near delivery table click transfers order to inventory");
-    check(stateLine("workshop_stock 14 1") && stateLine("workshop_stock 12 1"), "collected desk and PC in inventory");
+    gPlayer.feet={0,0,-1};key(KEY_T);workshopClick(0);key(KEY_ESCAPE);
+    check(parcelsDeliveredCount(0)==1&&stateLine("workshop_stock 0 0"),"delivery page cannot magically collect boxes");
+    auto acquire=[&](int sku){Vector3 p;if(!parcelPositionForSku(sku,true,p))return false;
+        playerSetPose(p.x,p.z-1.6f,p.x,p.y,p.z);frame();
+        if(sku==0){frame();capture("physical-parcels-on-desk.png");}
+        key(settingsKey(GameAction::Use));
+        for(int i=0;i<90;i++)frame();
+        if(!parcelPositionForSku(sku,false,p))return false;
+        playerSetPose(p.x,p.z-1.6f,p.x,p.y,p.z);frame();key(KEY_G);
+        if(parcelHeldSku()!=sku)return false;
+        if(sku==0){frame();capture("physical-part-held.png");}
+        key(KEY_B);return parcelHeldSku()<0&&parcelsPhysicalCount(sku)==0;};
+    check(acquire(0),"aim-open, G pickup and B stow first parcel");
+    check(acquire(14)&&acquire(12)&&stateLine("workshop_stock 14 1")&&stateLine("workshop_stock 12 1"),"physically collect ordered desk and PC individually");
+    gPlayer.feet={0,0,3.8f};key(KEY_T);
     // Keep the legacy preset path and prove it still rejects remote construction.
     gPlayer.feet = {0, 0, -1.0f};
     workshopClick(3);
@@ -396,41 +406,6 @@ int runUiAcceptance() {
         key(KEY_ESCAPE);
     if (workshopIsOpen())
         key(KEY_ESCAPE);
-    const int pc = findDevice("pc1");
-    if (pc >= 0) {
-        const auto p = gDevs[pc].body;
-        playerSetPose(-3.4f, -2.0f, p.x, p.y, p.z);
-        frame();
-        key(KEY_H);
-        check(workshopIsOpen() && workshopOnline(pc), "H opens PC hardware workshop; PC initially working");
-        workshopClick(5);
-        check(!workshopOnline(pc), "power button switches PC off");
-        workshopClick(4);
-        workshopClick(6);   // outlet, side panel
-        clickAt(1406, 286); // motherboard schematic RAM, 1600x900
-        check(stateLine("workshop_stock 3 1"), "remove RAM by clicking motherboard schematic inside unplugged PC");
-        workshopClick(11);
-        check(stateLine("workshop_stock 3 0"), "install RAM back from inventory");
-        clickAt(1428, 516); // SATA-D connector in schematic
-        check(stateLine("workshop_stock 9 1"), "unplug internal SATA data connector via schematic");
-        clickAt(1428, 516);
-        check(stateLine("workshop_stock 9 0"), "reconnect internal SATA data connector via schematic");
-        workshopClick(6);
-        workshopClick(4);
-        workshopClick(5);
-        check(workshopOnline(pc), "close case, reconnect outlet and boot PC");
-        // Reopen Hardware to reset selected row, then navigate to video cable row.
-        key(KEY_ESCAPE);
-        key(KEY_H);
-        for (int i = 0; i < 26; ++i)
-            key(KEY_DOWN);
-        key(KEY_ENTER);
-        check(!workshopDisplayOnline(0), "HDMI/DP disconnect removes screen signal");
-        key(KEY_ENTER);
-        check(workshopDisplayOnline(0), "HDMI/DP reconnect restores screen signal");
-        key(KEY_ESCAPE);
-    } else
-        check(false, "initial PC exists for hardware tests");
     const auto savedCount = gDevs.size();
     const bool saved = configSave(gConfigPath);
     check(saved, "save free placement and mounted device to isolated game configuration");
@@ -440,6 +415,7 @@ int runUiAcceptance() {
               placedAt(restored[0], 14, -9.2f, 1.1f, 1, -1) && restored[1].item == 12 && restored[1].parent == 0 &&
               fabsf(restored[1].x + 9.2f) < .06f && fabsf(restored[1].z - 1.1f) < .06f,
           "load exact non-bay rotation, tabletop parent, coordinates and registered network device");
+#include "physical_ui_tests.inc"
     cleanup();
     std::printf("UI acceptance result: %d passed, %d failed (raylib automation events; hidden window)\n", passes,
                 failures);

@@ -98,7 +98,7 @@ void lapListDevices(std::vector<NetLine>& out) {
 }
 
 void lapHelp(std::vector<NetLine>& out) {
-    out.push_back({"Консоль ноутбука администратора:", NC_CYAN});
+    out.push_back({"Удалённая диагностическая консоль администратора:", NC_CYAN});
     out.push_back({"  help                      эта справка", NC_WHITE});
     out.push_back({"  devices                   список устройств, портов и адресов", NC_WHITE});
     out.push_back({"  connect <id|имя>          подключиться к устройству (sw1, r1, pc1, pc2, srv1, prn1)", NC_WHITE});
@@ -106,7 +106,7 @@ void lapHelp(std::vector<NetLine>& out) {
     out.push_back({"  disconnect                отключиться от устройства", NC_WHITE});
     out.push_back({"  clear                     очистить экран", NC_WHITE});
     out.push_back({"  exit                      убрать ноутбук (или Esc)", NC_WHITE});
-    out.push_back({"После connect команды уходят в CLI устройства (Cisco IOS): enable → configure terminal → interface / vlan / ip route.", NC_DIM});
+    out.push_back({"После connect доступны удалённые команды CLI устройства (без рабочего стола): enable → configure terminal → interface / vlan / ip route.", NC_DIM});
     out.push_back({"Полезное: show running-config · write memory · ping <ip|имя> · nslookup <имя> · dhcp status.", NC_DIM});
     out.push_back({"Подсказка: наведись на устройство в офисе и нажми C — ноутбук сразу подключится к нему.", NC_DIM});
 }
@@ -163,8 +163,8 @@ void uiOpenLaptop() {
     sLapInput.clear();
     sLapHist.clear();
     sLapHistPos = -1;
-    lapPush({"SYSADMIN-OS · мобильная консоль администратора", NC_CYAN});
-    lapPush({"Ноутбук подключён к служебной сети офиса. 'help' — команды, 'devices' — список устройств.", NC_DIM});
+    lapPush({"SYSADMIN-OS · удалённая диагностика", NC_CYAN});
+    lapPush({"Служебный диагностический канал симуляции, только CLI. 'help' — команды, 'devices' — устройства.", NC_DIM});
     lapPush({"", NC_WHITE});
     if (!gShotMode) {
         drainChars();
@@ -327,7 +327,7 @@ void uiDrawLaptop() {
     DrawCircle((int)(L.title.x + 20), (int)(L.title.y + 18), 5.0f, sLapDev >= 0 ? Color{96, 240, 150, 255} : Color{110, 130, 156, 255});
     DrawStr(gFontBold, 14, "SYSADMIN-OS", L.title.x + 32, L.title.y + 9, {206, 236, 250, 255});
     float tw = MeasureStr(gFontBold, 14, "SYSADMIN-OS").x;
-    DrawStr(gFontReg, 13, "· мобильная консоль администратора", L.title.x + 32 + tw + 7, L.title.y + 10, {126, 152, 180, 240});
+    DrawStr(gFontReg, 13, "· удалённая диагностическая консоль", L.title.x + 32 + tw + 7, L.title.y + 10, {126, 152, 180, 240});
 
     // индикатор подключения слева от кнопки закрытия
     std::string conn = (sLapDev >= 0)

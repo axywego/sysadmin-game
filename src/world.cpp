@@ -1,5 +1,6 @@
 // world.cpp — сборка сцены и вся 3D-отрисовка офиса (комната, мебель, железо, порты, кабели).
 #include "world.hpp"
+#include "pc_carry.hpp"
 #include "app.hpp"
 #include "workshop.hpp"
 #include "render.hpp"
@@ -180,22 +181,25 @@ void drawWorkstation(int variant) {
                  w, 0.016f, 0.012f, Shade(scrFg, (k % 2) ? 0.75f : 1.0f));
     }
 
-    // системник
-    float twX = dcx - s * 0.88f;
-    drawBoxShaded({twX, 1.02f, -3.55f}, {0.24f, 0.46f, 0.48f}, {36, 40, 49, 255});
-    DrawCube({twX, 1.02f, -3.303f}, 0.225f, 0.44f, 0.012f, {48, 54, 66, 255});
-    DrawCube({twX, 1.14f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
-    DrawCube({twX, 1.085f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
-    DrawCube({twX, 1.205f, -3.294f}, 0.03f, 0.012f, 0.012f,
-             workshopPowerLight(findDevice(variant == 0 ? "pc1" : "pc2")));
+    if (!pcCarryManaged(findDevice(variant == 0 ? "pc1" : "pc2"))) {
+        // системник
+        float twX = dcx - s * 0.88f;
+        drawBoxShaded({twX, 1.02f, -3.55f}, {0.24f, 0.46f, 0.48f}, {36, 40, 49, 255});
+        DrawCube({twX, 1.02f, -3.303f}, 0.225f, 0.44f, 0.012f, {48, 54, 66, 255});
+        DrawCube({twX, 1.14f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
+        DrawCube({twX, 1.085f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
+        DrawCube({twX, 1.205f, -3.294f}, 0.03f, 0.012f, 0.012f,
+                 workshopPowerLight(findDevice(variant == 0 ? "pc1" : "pc2")));
 
-    // сетевой порт на морде системника: рамка карты + подпись-точка.
-    // Координаты совпадают с pc1:eth0 / pc2:eth0 из buildScene (единственный Ethernet-порт).
-    float nicX = twX - s * 0.04f;
-    DrawCube({nicX, 0.90f, -3.300f}, 0.105f, 0.070f, 0.006f, {126, 136, 152, 255});
-    DrawCube({nicX, 0.90f, -3.297f}, 0.090f, 0.058f, 0.006f, {26, 30, 38, 255});
-    DrawCube({nicX - s * 0.034f, 0.928f, -3.294f}, 0.012f, 0.010f, 0.004f,
-             portHasCable(findPort(variant == 0 ? "pc1" : "pc2", "eth0")) ? NC_GREEN : Shade(NC_DIM,.4f));
+        // сетевой порт на морде системника: рамка карты + подпись-точка.
+        // Координаты совпадают с pc1:eth0 / pc2:eth0 из buildScene (единственный Ethernet-порт).
+        float nicX = twX - s * 0.04f;
+        DrawCube({nicX, 0.90f, -3.300f}, 0.105f, 0.070f, 0.006f, {126, 136, 152, 255});
+        DrawCube({nicX, 0.90f, -3.297f}, 0.090f, 0.058f, 0.006f, {26, 30, 38, 255});
+        DrawCube({nicX - s * 0.034f, 0.928f, -3.294f}, 0.012f, 0.010f, 0.004f,
+                 portHasCable(findPort(variant == 0 ? "pc1" : "pc2", "eth0")) ? NC_GREEN : Shade(NC_DIM,.4f));
+
+    }
 
     // клавиатура и мышь
     drawBoxShaded({monX, 0.805f, -3.2f}, {0.52f, 0.028f, 0.17f}, {56, 62, 74, 255});
@@ -414,7 +418,7 @@ void drawPorts3D(float time, int hover, int pending) {
 
     for (int i = 0; i < (int)gPorts.size(); i++) {
         Port& p = gPorts[i];
-        if (p.parent >= 0) continue;               // подинтерфейсы рисуются на месте родителя
+        if (p.parent >= 0 || pcCarryIsHeld(p.dev)) continue;               // подинтерфейсы рисуются на месте родителя
         bool zf = fabsf(p.normal.z) > fabsf(p.normal.x);
 
         // гнездо
@@ -481,6 +485,7 @@ void drawCables3D() {
 
 // ═══════════════════════════ СБОРКА СЦЕНЫ ═══════════════════════════
 void buildScene() {
+    pcCarryReset();
     resetTopology();
     gColliders.clear();
     gToasts.clear();
@@ -518,8 +523,8 @@ void buildScene() {
     addPort("isp1", "eth0", {7.0f, 1.53f, -5.706f}, {0, 0, 1});
 
     // якоря корпусов (по ним тоже ловится устройство под прицелом)
-    gDevs[findDevice("pc1")].body  = {-3.42f, 1.02f, -3.42f};
-    gDevs[findDevice("pc2")].body  = { 3.42f, 1.02f, -3.42f};
+    gDevs[findDevice("pc1")].body  = {-3.42f, 1.02f, -3.55f};
+    gDevs[findDevice("pc2")].body  = { 3.42f, 1.02f, -3.55f};
     gDevs[findDevice("sw1")].body  = { 0.0f, 1.45f, -5.82f};
     gDevs[findDevice("r1")].body   = { 6.1f, 1.48f, -5.82f};
     gDevs[findDevice("srv1")].body = {-7.3f, 1.2f, -1.2f};
@@ -561,6 +566,8 @@ void buildScene() {
     addCollider(-7.85f, -1.78f, -6.92f, -0.62f);   // стойка SRV-1
     addCollider( 5.82f,  3.92f,  6.88f,  4.68f);   // столик с принтером
     addCollider( 6.94f, -5.52f,  7.52f, -4.92f);   // растение
+
+    addCollider(PcServiceDesk.x-1.225f,PcServiceDesk.z-.55f,PcServiceDesk.x+1.225f,PcServiceDesk.z+.55f); // service bench
 
     // --- кабели "из коробки": PC-1 и SRV-1 к SW-1, R-1.wan к ISP ---
     workshopReset();
@@ -626,6 +633,7 @@ void drawWorld(float time, int hover, int pending) {
     drawIsp();
     drawPrinter();
     workshopDrawWorld();
+    pcCarryDrawWorld();
     drawPorts3D(time, hover, pending);
     drawCables3D();
 }

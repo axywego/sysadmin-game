@@ -1,4 +1,10 @@
 #include "workshop.hpp"
+#include "parcels.hpp"
+#include "pc_carry.hpp"
+#include "parcels.hpp"
+#include "cabling.hpp"
+#include "servicebench.hpp"
+#include "ui.hpp"
 #include "network.hpp"
 #include "player.hpp"
 #include "ui_draw.hpp"
@@ -60,6 +66,7 @@ struct Machine {
     bool on = false;
     std::array<bool, partCount> parts{};
     bool panel = false;
+    std::array<unsigned char,5> ends{}; // bit 0/1: physical plug connected at each end
 };
 struct Display {
     Vector3 pos;
@@ -93,9 +100,13 @@ struct Row {
 };
 std::vector<Machine> machines;
 std::vector<Display> displays;
+constexpr int benchMonitorId=-2, benchOutlet0=100000;
+Display benchScreen{PcServiceMonitor,benchOutlet0+1,-1,true};
+Display* display(int id) { return id==benchMonitorId ? &benchScreen : (id>=0 && id<(int)displays.size()? &displays[id] : nullptr); }
+bool isOutlet(int n); Vector3 outletPos(int n);
 std::vector<Furniture> furniture;
 std::vector<Vector3> outlets;
-std::array<int, Count> delivered{}, stock{};
+std::array<int, Count> stock{};
 std::vector<Row> rows;
 int mode = 0, selected = 0, scroll = 0, current = 0, chosenMonitor = 0, chosenItem = Desk, chosenSlot = 0,
     outletChoice = -1, monitorOutletChoice = -1, monitorPc = -1;
@@ -112,7 +123,10 @@ constexpr float serviceReach = 3.0f, placementReach = 3.4f, acCableLimit = 3.2f,
 
 bool valid(int d) { return d >= 0 && d < (int)gDevs.size(); }
 bool pc(int d) { return valid(d) && gDevs[d].kind == "pc"; }
+bool isOutlet(int n){return (n>=0 && n<(int)outlets.size()) || n==benchOutlet0 || n==benchOutlet0+1;}
+Vector3 outletPos(int n){return n==benchOutlet0 ? PcServiceOutletA : n==benchOutlet0+1 ? PcServiceOutletB : isOutlet(n) ? outlets[n] : Vector3{};}
 bool outletUsed(int n) {
+    if (benchScreen.outlet==n) return true;
     for (auto &m : machines)
         if (m.outlet == n)
             return true;
@@ -135,7 +149,7 @@ bool serviceAt(Vector3 pos) {
 bool serviceDevice(int d) { return valid(d) && serviceAt(gDevs[d].body); }
 bool serviceDisplay(int d) { return d >= 0 && d < (int)displays.size() && serviceAt(displays[d].pos); }
 bool compatibleAC(Vector3 pos, int n) {
-    return n >= 0 && n < (int)outlets.size() && vlen(vsub(pos, outlets[n])) <= acCableLimit;
+    return isOutlet(n) && vlen(vsub(pos, outletPos(n))) <= acCableLimit;
 }
 int nearestOutlet(Vector3 pos, int currentOutlet = -1) {
     if (compatibleAC(pos, currentOutlet))
@@ -190,7 +204,7 @@ bool fullyBooted(const Machine &m) {
     return true;
 }
 bool plugMachine(int d, int n) {
-    if (!valid(d) || d >= (int)machines.size() || n < 0 || n >= (int)outlets.size() || outletUsed(n) ||
+    if (!valid(d) || d >= (int)machines.size() || !isOutlet(n) || outletUsed(n) ||
         machines[d].outlet >= 0 || !compatibleAC(gDevs[d].body, n) || (pc(d) && machines[d].panel))
         return false;
     machines[d].outlet = n;
@@ -198,7 +212,7 @@ bool plugMachine(int d, int n) {
     return true;
 }
 bool plugDisplay(int d, int n) {
-    if (d < 0 || d >= (int)displays.size() || n < 0 || n >= (int)outlets.size() || outletUsed(n) ||
+    if (d < 0 || d >= (int)displays.size() || !isOutlet(n) || outletUsed(n) ||
         displays[d].outlet >= 0 || !compatibleAC(displays[d].pos, n))
         return false;
     displays[d].outlet = n;
@@ -238,6 +252,7 @@ void togglePart(int d, int t) {
             return;
         }
         m.parts[t] = false;
+        if(t>=ATX) m.ends[t-ATX]=0;
         stock[t]++;
         say("Снято, предмет возвращён в инвентарь.");
     } else {
@@ -257,29 +272,16 @@ void togglePart(int d, int t) {
         }
         stock[t]--;
         m.parts[t] = true;
+        if(t>=ATX) m.ends[t-ATX]=3;
         say("Установлено / подключено.");
     }
     refresh();
 }
 void order(int i) {
-    if (delivered[i] + stock[i] >= maxStock) {
-        say("Лимит хранения достигнут.");
-        return;
-    }
-    delivered[i]++;
-    say("Заказ доставлен на стол у передней стены.");
+    if (parcelsPhysicalCount(i) + stock[i] >= maxStock || !parcelsOrder(i)) {say("Нет места для новых коробок или достигнут лимит.");return;}
+    say("Заказ доставлен в коробке на стол доставки. E — открыть, G — взять, B — убрать в инвентарь.");
 }
-void collect() {
-    if (!nearDelivery()) {
-        say("Подойдите к столу доставки: координаты 0, 4.35.");
-        return;
-    }
-    for (int i = 0; i < Count; ++i) {
-        stock[i] += delivered[i];
-        delivered[i] = 0;
-    }
-    say("Предметы перемещены в инвентарь.");
-}
+void collect() {say("Разберите коробки на столе: E — распаковать, G — взять, B — убрать в инвентарь.");}
 Vector3 location(int slot) { return slots[slot]; }
 Vector3 rotateQuarter(Vector3 v, int r) {
     switch ((r % 4 + 4) % 4) {
@@ -349,7 +351,7 @@ int occupant(int slot, Item t) {
         return -1;
     for (int i = 0; i < (int)furniture.size(); i++) {
         const auto &f = furniture[i];
-        if (f.type != t)
+        if (f.type != t || (f.type==PC && pcCarryManaged(f.dev)))
             continue;
         Vector3 p = f.parent >= 0 ? furniture[f.parent].pos : f.pos;
         if (groundDistance(p, slots[slot]) < .15f)
@@ -391,9 +393,10 @@ std::string placementProblem(Item t, Vector3 p, int rot, int parent, bool checkP
             if (!inside(b, footprint(Desk, support.pos, support.rotation), .025f))
                 return "Предмет не помещается на столе.";
             for (const auto &f : furniture)
-                if (f.parent == parent && tableItem(f.type) &&
+                if (f.parent == parent && tableItem(f.type) && !(f.type==PC && pcCarryManaged(f.dev)) &&
                     intersects(b, footprint(f.type, f.pos, f.rotation), .035f))
                     return "На столе уже занято.";
+            if(pcCarryOccupied(b)) return "Место занято системным блоком.";
         } else {
             if (support.type != Rack || groundDistance(support.pos, p) > .02f || rot != support.rotation)
                 return "Выберите монтажное место в стойке.";
@@ -410,8 +413,8 @@ void addBaseOutlets(const Furniture &f) {
     for (int i = 0; i < 4; i++)
         outlets.push_back(localToWorld(f.pos, f.rotation, {-span + i * span * 2 / 3, .07f, z}));
 }
-bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true) {
-    std::string error = placementProblem(t, p, rot, parent, checkPlayer);
+bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true,bool restoredEntity = false) {
+    std::string error = restoredEntity ? std::string{} : placementProblem(t, p, rot, parent, checkPlayer);
     if (!error.empty()) {
         say(error);
         return false;
@@ -572,11 +575,11 @@ void addRow(std::string label, std::string status, std::function<void()> action 
 std::string yes(bool b) { return b ? "Да" : "Нет"; }
 std::string outletName(int i) { return i < 0 ? "Не подключено" : fmt("Розетка %d", i + 1); }
 bool videoCompatible(int mi, int d) {
-    return mi >= 0 && mi < (int)displays.size() && pc(d) &&
-           vlen(vsub(displays[mi].pos, gDevs[d].body)) <= videoCableLimit;
+    return display(mi) && pc(d) &&
+           vlen(vsub(display(mi)->pos, gDevs[d].body)) <= videoCableLimit;
 }
 bool videoAvailable(int mi, int d) {
-    if (!videoCompatible(mi, d))
+    if (!videoCompatible(mi, d) || (mi!=benchMonitorId && benchScreen.pc==d))
         return false;
     for (int i = 0; i < (int)displays.size(); i++)
         if (i != mi && displays[i].pc == d)
@@ -584,9 +587,9 @@ bool videoAvailable(int mi, int d) {
     return true;
 }
 bool connectVideo(int mi, int d) {
-    if (mi < 0 || mi >= (int)displays.size() || displays[mi].pc >= 0 || !videoAvailable(mi, d))
+    if (!display(mi) || display(mi)->pc >= 0 || !videoAvailable(mi, d))
         return false;
-    displays[mi].pc = d;
+    display(mi)->pc = d;
     return true;
 }
 int nextVideo(int mi, int selected) {
@@ -661,10 +664,7 @@ std::string bootStatus(const Machine &m) {
         return "POST готов / нет загрузочного диска";
     return "Комплект для загрузки готов";
 }
-void interactPart(int d, int i) {
-    if (serviceDevice(d))
-        togglePart(d, i);
-}
+void interactPart(int, int) { say("Снимайте и ставьте детали на сервисном столе."); }
 void tryPlace(Item t, int s) {
     if (!nearPosition(location(s), placementReach)) {
         say("Подойдите к выбранной ячейке на плане.");
@@ -672,20 +672,21 @@ void tryPlace(Item t, int s) {
     }
     placeItem(t, s);
 }
+void setMode(int m);
 void buildRows() {
     rows.clear();
     if (mode == 1) {
-        for (int i = 0; i < Count; i++)
-            addRow(names[i], fmt("Заказано %d / в наличии %d   [+]", delivered[i], stock[i]),
-                   [i] { order(i); });
+        static int category=0;
+        static const char* cats[]={"Все", "Комплектующие", "Кабели", "ПК и периферия", "Мебель и сеть"};
+        addRow("Категория",std::string(cats[category])+" / нажмите для смены",[]{category=(category+1)%5;selected=0;scroll=0;});
+        for (int i=0;i<Count;i++) {
+            int c=i<ATX?1:i<PC?2:i<Desk?3:4;
+            if(category && category!=c)continue;
+            addRow(std::string(cats[c])+" · "+names[i],fmt("Коробок %d / в наличии %d  [Заказать]",parcelsDeliveredCount(i),stock[i]),[i]{order(i);});
+        }
     } else if (mode == 2) {
-        int n = 0;
-        for (int a : delivered)
-            n += a;
-        addRow("Забрать все заказы со стола", fmt("Ожидает %d", n), [] { collect(); });
-        for (int i = 0; i < Count; i++)
-            if (delivered[i])
-                addRow(std::string("На столе: ") + names[i], std::to_string(delivered[i]), {}, false);
+        int n=0;for(int i=0;i<Count;i++)n+=parcelsDeliveredCount(i);
+        addRow("Доставка: распакуйте коробки лично",fmt("Коробок %d / E открыть · G взять · B убрать",n),[]{collect();});
         addRow("Выбрать предмет для размещения",
                std::string(names[chosenItem]) + fmt(" / в наличии %d", stock[chosenItem]), [] {
                    for (int j = 1; j <= Count - PC; j++) {
@@ -706,12 +707,12 @@ void buildRows() {
         for (int i = 0; i < Count; i++)
             if (stock[i])
                 addRow(
-                    names[i], std::to_string(stock[i]) + (i >= PC ? " / выбрать" : ""),
+                    names[i], std::to_string(stock[i]) + (i >= PC ? " / выбрать" : " / выдать в руки"),
                     [i] {
-                        if (i >= PC)
-                            chosenItem = i;
-                    },
-                    i >= PC);
+                        if (i >= PC) chosenItem = i;
+                        else if(stock[i]>0 && parcelTrySpawnHeld(i)){stock[i]--;setMode(2);}
+                        else say("Сначала освободите руки.");
+                    }, true);
     } else if (mode == 3) {
         if (gDevs.empty())
             return;
@@ -721,82 +722,13 @@ void buildRows() {
         addRow("Выбрать устройство", gDevs[d].label + "  [следующее]", [] { cycleDevice(); });
         addRow("Расстояние до устройства", rangeText(gDevs[d].body), {}, false);
         addRow("Сетевой статус", networkStatus(d), {}, false);
-        addRow("Выбрать розетку", outletText(gDevs[d].body, outletChoice, m.outlet), [] { cycleOutlet(); });
-        addRow("Кабель питания", outletName(m.outlet), [d] {
-            if (!serviceDevice(d))
-                return;
-            if (machines[d].outlet >= 0)
-                unplugMachine(d);
-            else if (!plugMachine(d, outletChoice))
-                say("Закройте корпус и выберите свободную розетку в пределах кабеля.");
-            else
-                outletChoice = nearestOutlet(gDevs[d].body, machines[d].outlet);
-        });
-        addRow("Кнопка питания", m.on ? "Вкл" : "Выкл", [d] {
-            if (serviceDevice(d))
-                setPower(d, !machines[d].on);
-        });
+        addRow("Питание", m.outlet>=0 ? "Кабель подключён" : "Кабель отключён", {}, false);
+        addRow("Кнопки и кабели", "Наведите прицел на разъём в комнате", {}, false);
         if (pc(d)) {
-            addRow("Боковая крышка корпуса", m.panel ? "Открыта" : "Закрыта", [d] {
-                if (!serviceDevice(d))
-                    return;
-                auto &a = machines[d];
-                if (a.on || a.outlet >= 0)
-                    say("Сначала выключите ПК и отсоедините питание.");
-                else
-                    a.panel = !a.panel;
-            });
-            addRow("POST: проверка компонентов", bootStatus(m), {}, false);
-            for (int i = 0; i < partCount; i++)
-                addRow(names[i],
-                       std::string(m.parts[i] ? "Установлено" : "Отсутствует") + fmt(" / запас %d", stock[i]),
-                       [d, i] { interactPart(d, i); });
-        }
-        if (!displays.empty()) {
-            int mi = chosenMonitor;
-            auto &mon = displays[mi];
-            addRow("Выбрать монитор", fmt("Монитор %d", mi + 1),
-                   [] { selectMonitor((chosenMonitor + 1) % displays.size()); });
-            addRow("Расстояние до монитора", rangeText(mon.pos), {}, false);
-            addRow("Монитор: выбрать розетку", outletText(mon.pos, monitorOutletChoice, mon.outlet), [mi] {
-                monitorOutletChoice = nextOutlet(displays[mi].pos, monitorOutletChoice, displays[mi].outlet);
-            });
-            addRow("Монитор: кабель питания", outletName(mon.outlet), [mi] {
-                if (!serviceDisplay(mi))
-                    return;
-                if (displays[mi].outlet >= 0)
-                    unplugDisplay(mi);
-                else if (!plugDisplay(mi, monitorOutletChoice))
-                    say("Выберите свободную розетку в пределах кабеля.");
-                else
-                    monitorOutletChoice = nearestOutlet(displays[mi].pos, displays[mi].outlet);
-            });
-            addRow("Монитор: кнопка питания", mon.on ? "Вкл" : "Выкл", [mi] {
-                if (!serviceDisplay(mi))
-                    return;
-                if (displays[mi].outlet < 0)
-                    say("Сначала подключите питание.");
-                else
-                    displays[mi].on = !displays[mi].on;
-            });
-            addRow("Монитор: выбрать источник HDMI/DP",
-                   pc(monitorPc) ? gDevs[monitorPc].label : "Нет доступного выхода рядом",
-                   [mi] { monitorPc = nextVideo(mi, monitorPc); });
-            addRow("Монитор: видеокабель", valid(mon.pc) ? gDevs[mon.pc].label : "Не подключён", [mi] {
-                if (!serviceDisplay(mi))
-                    return;
-                if (displays[mi].pc >= 0) {
-                    displays[mi].pc = -1;
-                    return;
-                }
-                if (!connectVideo(mi, monitorPc))
-                    say("Нет свободного видеовыхода в пределах кабеля HDMI/DP.");
-            });
-            addRow("Монитор: изображение",
-                   workshopDisplayOnline(mi)
-                       ? (workshopDisplayBooted(mi) ? "Есть видео ОС" : "BIOS / нет загрузки")
-                       : "Нет сигнала",
-                   {}, false);
+            addRow("Боковая крышка",m.panel?"Открыта":"Закрыта",{},false);
+            addRow("POST",bootStatus(m),{},false);
+            addRow("Сервисный стол","Отключите провода, G — взять корпус",{},false);
+            for (int i=0;i<partCount;++i) addRow(names[i],m.parts[i]?"Установлено":"Отсутствует",{},false);
         }
     }
 }
@@ -882,6 +814,9 @@ void drawTower(Vector3 p, int d) {
 } // namespace
 
 void workshopReset() {
+    parcelsReset();
+    pcCarryReset(); cablingReset(); serviceReset();
+    benchScreen = {PcServiceMonitor, benchOutlet0+1, -1, true};
     placing = false;
     placementRotation = 0;
     preview = {};
@@ -895,16 +830,15 @@ void workshopReset() {
     displays.clear();
     outlets.clear();
     stock.fill(0);
-    delivered.fill(0);
     machines.assign(gDevs.size(), {});
     for (auto &d : gDevs) {
         Vector3 p = d.body;
-        outlets.push_back({p.x, .20f, p.z - .32f});
+        outlets.push_back({p.x+.18f, .20f, std::clamp(p.z + .72f, -5.76f,5.75f)});
     }
     displays.push_back({{-4.78f, 1.31f, -3.83f}, -1, findDevice("pc1"), true});
     displays.push_back({{4.78f, 1.31f, -3.83f}, -1, findDevice("pc2"), true});
     for (auto &m : displays)
-        outlets.push_back({m.pos.x, .2f, m.pos.z - .32f});
+        outlets.push_back({m.pos.x, .2f, m.pos.z + .93f});
     for (int i = 0; i < slotCount; i++) {
         Vector3 p = slots[i];
         for (int j = 0; j < 4; j++)
@@ -914,7 +848,7 @@ void workshopReset() {
         machines[d].devId = gDevs[d].id;
         machines[d].outlet = d;
         machines[d].on = true;
-        machines[d].parts.fill(true);
+        machines[d].parts.fill(true); machines[d].ends.fill(3);
     }
     for (int i = 0; i < (int)displays.size(); i++)
         displays[i].outlet = (int)machines.size() + i;
@@ -933,9 +867,8 @@ bool workshopOnline(int d) {
     return !pc(d) || d >= (int)machines.size() || machines[d].devId != gDevs[d].id || machines[d].parts[NIC];
 }
 bool workshopDisplayOnline(int i) {
-    if (i < 0 || i >= (int)displays.size())
-        return false;
-    auto &m = displays[i];
+    auto* ptr=display(i); if (!ptr) return false;
+    auto &m=*ptr;
     if (!m.on || m.outlet < 0 || !pc(m.pc))
         return false;
     if (m.pc >= (int)machines.size())
@@ -943,14 +876,14 @@ bool workshopDisplayOnline(int i) {
     const auto &machine = machines[m.pc];
     return machine.on && machine.outlet >= 0 && postReady(machine);
 }
-bool workshopDisplayBooted(int i) { return workshopDisplayOnline(i) && workshopBooted(displays[i].pc); }
+bool workshopDisplayBooted(int i) { return workshopDisplayOnline(i) && workshopBooted(display(i)->pc); }
 Color workshopPowerLight(int d) {
     if (!valid(d) || d >= (int)machines.size() || machines[d].outlet < 0 || !machines[d].on)
         return Shade(NC_DIM, .30f);
     return workshopBooted(d) ? NC_GREEN : NC_AMBER;
 }
 Color workshopMonitorLight(int i) {
-    if (i < 0 || i >= (int)displays.size() || displays[i].outlet < 0 || !displays[i].on)
+    if (!display(i) || display(i)->outlet < 0 || !display(i)->on)
         return Shade(NC_DIM, .30f);
     return workshopDisplayOnline(i) ? NC_GREEN : NC_AMBER;
 }
@@ -1079,6 +1012,8 @@ WorkshopLayout workshopLayout(int width) {
 } // namespace
 void workshopUpdate() {
     if (IsKeyPressed(KEY_H)) {
+        const int dock=pcCarryBenchDev();
+        if (!mode && dock>=0 && nearPosition(PcServiceDesk,2.7f) && serviceOpen(dock)) return;
         setMode(3);
         return;
     }
@@ -1234,50 +1169,13 @@ void workshopDrawWorld() {
     // Conservative behind-camera rejection only; long cables crossing the view remain visible.
     const Vector3 eye = playerCamera().position, fwd = playerForward();
     auto visible = [&](Vector3 p, float radius) { return vdot(vsub(p, eye), fwd) >= -radius; };
-    auto drawWire = [&](Vector3 a, Vector3 b, Color c) {
-        if (visible(a, 1.f) || visible(b, 1.f))
-            worldDrawCable(a, b, c);
-    };
+
     if (visible(deliveryPos, 1.8f)) {
         drawDesk(deliveryPos);
-        int n = 0;
-        for (int count : delivered)
-            n += count;
-        for (int i = 0; i < std::min(16, n); i++)
-            DrawCube({deliveryPos.x - .75f + (i % 5) * .37f, .91f + (i / 10) * .18f,
-                      deliveryPos.z - .3f + ((i / 5) % 2) * .40f},
-                     .31f, .18f, .31f, {181, 133, 78, 255});
-    }
-    for (auto &p : outlets) {
-        if (!visible(p, .2f))
-            continue;
-        DrawCube(p, .20f, .14f, .10f, wallPlug);
-        DrawCube(vadd(p, {0, 0, .058f}), .11f, .085f, .006f, metal);
-    }
-    for (int i = 0; i < (int)machines.size(); i++) {
-        auto &m = machines[i];
-        if (m.outlet >= 0 && valid(i))
-            drawWire(vadd(gDevs[i].body, {0, -.08f, -.08f}), outlets[m.outlet], {36, 28, 26, 255});
-        if (pc(i) && m.panel && visible(gDevs[i].body, .7f) &&
-            std::none_of(furniture.begin(), furniture.end(),
-                         [i](const Furniture &f) { return f.type == PC && f.dev == i; })) {
-            Vector3 p = gDevs[i].body;
-            DrawCube(vadd(p, {.16f, 0, 0}), .02f, .45f, .40f, {12, 30, 35, 255});
-            for (int j = 0; j < partCount; j++)
-                if (m.parts[j])
-                    DrawCube(vadd(p, {.18f, -.19f + (j % 7) * .055f, (j < 7 ? -.10f : .12f)}), .022f, .04f,
-                             .14f, CABLE_PALETTE[j % 7]);
-        }
-    }
-    for (int i = 0; i < (int)displays.size(); i++) {
-        auto &m = displays[i];
-        if (m.outlet >= 0)
-            drawWire(vadd(m.pos, {0, -.2f, 0}), outlets[m.outlet], {40, 32, 28, 255});
-        if (pc(m.pc))
-            drawWire(vadd(m.pos, {.1f, -.12f, 0}), gDevs[m.pc].body, {74, 84, 108, 255});
+
     }
     for (const auto &f : furniture) {
-        if (!visible(f.pos, 2.4f))
+        if (!visible(f.pos, 2.4f) || (f.type==PC && pcCarryManaged(f.dev)))
             continue;
         rlPushMatrix();
         rlTranslatef(f.pos.x, f.pos.y, f.pos.z);
@@ -1369,6 +1267,18 @@ void workshopResolveCollisions(float &x, float &z) {
         }
 }
 
+namespace {
+bool acquireForTest(int sku) {
+    Vector3 p;
+    if(!parcelPositionForSku(sku,true,p))return false;
+    playerSetPose(p.x,p.z-1.6f,p.x,p.y,p.z);
+    if(!parcelOpenAimed())return false;
+    for(int i=0;i<90;i++)parcelsTick(1.f/60.f);
+    if(!parcelPositionForSku(sku,false,p))return false;
+    playerSetPose(p.x,p.z-1.6f,p.x,p.y,p.z);
+    return parcelPickAimed()&&parcelHeldSku()==sku&&parcelStowHeld();
+}
+}
 int workshopTests() {
     buildScene();
     int errors = 0;
@@ -1398,8 +1308,7 @@ int workshopTests() {
     order(PC);
     auto old = gPlayer.feet;
     gPlayer.feet = {0, 0, 2.3f};
-    collect();
-    check(stock[Desk] == 1 && stock[PC] == 1 && delivered[Desk] == 0, "order and collect delivery");
+    check(acquireForTest(Desk)&&acquireForTest(PC)&&stock[Desk]==1&&stock[PC]==1&&parcelsDeliveredCount(Desk)==0,"order, aim-open, pick and stow delivery");
     check(!placeItem(PC, 0) && placeItem(Desk, 0) && placeItem(PC, 0), "placement requires desk");
     check(!workshopOnline((int)gDevs.size() - 1) && !gDevs.back().ports.empty(),
           "new PC is unpowered and enrolled in network");
@@ -1419,7 +1328,7 @@ int workshopTests() {
     buildScene();
     while (std::getline(input, line))
         workshopRead(line);
-    check((int)gDevs.size() == newDev + 1 && machines[newDev].outlet == so && delivered[RAM] == 1,
+    check((int)gDevs.size() == newDev + 1 && machines[newDev].outlet == so && parcelsDeliveredCount(RAM) == 1,
           "save and restore ordered items, furniture and power");
     check(workshopDisplayReady(findDevice("pc1")), "save and restore connected monitor");
     const int pc1 = findDevice("pc1");
@@ -1445,17 +1354,18 @@ int workshopTests() {
           "POST/video available without bootable disk; OS remains unavailable");
     buildScene();
     // End-to-end workshop-to-Ethernet flow; no real sockets are touched.
-    for (int i = 0; i < partCount; ++i)
-        order(i);
-    for (Item item : {Desk, PC, Monitor, Rack, Rack, Switch, Switch})
-        order(item);
+    order(PC);
     const Vector3 testPose = gPlayer.feet;
     gPlayer.feet = {0, 0, -1};
     check(!serviceDevice(findDevice("pc1")), "remote maintenance is refused");
     collect();
-    check(stock[PC] == 0 && delivered[PC] == 1, "delivery pickup refused from across the room");
-    gPlayer.feet = {0, 0, 2.3f};
-    collect();
+    check(stock[PC] == 0 && parcelsDeliveredCount(PC) == 1, "delivery pickup refused from across the room");
+    gPlayer.feet = {0,0,2.3f};
+    bool stocked=acquireForTest(PC);
+    for(int i=0;i<partCount;i++){order(i);stocked=acquireForTest(i)&&stocked;}
+    for(Item item:{Desk,Monitor,Rack,Rack,Switch,Switch}){order(item);stocked=acquireForTest(item)&&stocked;}
+    check(stocked,"physical orders acquired individually for workshop assembly scenario");
+    gPlayer.feet={0,0,2.3f};
     tryPlace(Desk, 0);
     check(occupant(0, Desk) < 0, "remote placement denied");
     check(placeItem(Rack, 1) && placeItem(Switch, 1) && !placeItem(Switch, 1) && !placeItem(Rack, 1),
@@ -1556,22 +1466,24 @@ int workshopTests() {
 bool workshopDisplayReady(int d) {
     if (!pc(d))
         return workshopOnline(d);
+    if (benchScreen.pc==d && workshopDisplayOnline(benchMonitorId)) return true;
     for (int i = 0; i < (int)displays.size(); ++i)
         if (displays[i].pc == d && workshopDisplayOnline(i))
             return true;
     return false;
 }
 void workshopWrite(std::ostream &out) {
-    out << "workshop_version 1\n";
+    parcelsWrite(out);
+    out << "workshop_version 3\n";
     auto oldPrecision = out.precision();
     out << std::setprecision(9);
     for (const auto &f : furniture)
-        out << "workshop_object " << int(f.type) << ' ' << f.pos.x << ' ' << f.pos.z << ' ' << f.rotation
+        out << (f.type==PC && pcCarryManaged(f.dev)?"workshop_pc_entity ":"workshop_object ") << int(f.type) << ' ' << f.pos.x << ' ' << f.pos.z << ' ' << f.rotation
             << ' ' << f.parent << '\n';
+    pcCarryWrite(out);
     out.precision(oldPrecision);
     for (int i = 0; i < Count; i++)
-        out << "workshop_stock " << i << ' ' << stock[i] << "\nworkshop_delivery " << i << ' ' << delivered[i]
-            << '\n';
+        out << "workshop_stock " << i << ' ' << stock[i] << '\n';
     for (int i = 0; i < (int)machines.size(); i++) {
         auto &m = machines[i];
         out << "workshop_machine " << i << ' ' << m.outlet << ' ' << m.on << ' ' << m.panel;
@@ -1579,6 +1491,12 @@ void workshopWrite(std::ostream &out) {
             out << ' ' << b;
         out << '\n';
     }
+    for(int i=0;i<(int)machines.size();++i)if(pc(i)){
+        out<<"workshop_cable_ends "<<i;
+        for(auto bits:machines[i].ends)out<<' '<<int(bits);
+        out<<'\n';
+    }
+    out<<"workshop_bench_display "<<benchScreen.outlet<<' '<<benchScreen.pc<<' '<<benchScreen.on<<'\n';
     for (int i = 0; i < (int)displays.size(); i++) {
         auto &m = displays[i];
         out << "workshop_monitor " << i << ' ' << m.outlet << ' ' << m.pc << ' ' << m.on << '\n';
@@ -1592,7 +1510,10 @@ bool workshopRead(const std::string &line) {
     in >> key;
     int index = 0, value = 0;
     if (key == "workshop_version") {
-        if (in >> value && value == 1) {
+        if (in >> value && value>=1 && value<=3) {
+            // V3 stores the service screen explicitly; release its default outlet
+            // before restoring other devices which may now legitimately use it.
+            if (value >= 3) { benchScreen.outlet=-1; benchScreen.pc=-1; benchScreen.on=false; }
             for (auto &m : machines) {
                 m.outlet = -1;
                 m.on = false;
@@ -1603,13 +1524,16 @@ bool workshopRead(const std::string &line) {
                 m.on = false;
             }
         }
-    } else if (key == "workshop_object") {
+    } else if (key == "workshop_object" || key=="workshop_pc_entity") {
         float x, z;
         int rot, parent;
         if (in >> index >> x >> z >> rot >> parent && index >= PC && index < Count) {
             int old = stock[index];
             stock[index]++;
-            placeObject((Item)index, {x, 0, z}, rot, parent, false);
+            bool detached=key=="workshop_pc_entity";
+            if(!detached || (index==PC && std::isfinite(x)&&std::isfinite(z)&&fabsf(x)<=ROOM_HX&&fabsf(z)<=ROOM_HZ&&rot>=0&&rot<4&&(int)furniture.size()<160)){
+                if (placeObject((Item)index, {x, 0, z}, rot, parent, false,detached) && detached) pcCarryMarkSeedDetached(furniture.back().dev);
+            }
             stock[index] = old;
         }
     } else if (key == "workshop_furniture") {
@@ -1622,13 +1546,15 @@ bool workshopRead(const std::string &line) {
             gPlayer.feet = feet;
             stock[index] = old;
         }
+    } else if (key == "workshop_parcel") {
+        return parcelsRead(line);
     } else if (key == "workshop_stock" || key == "workshop_delivery") {
         if (in >> index >> value && index >= 0 && index < Count && value >= 0 && value <= maxStock * 2)
-            (key == "workshop_stock" ? stock : delivered)[index] = value;
+            { if(key=="workshop_stock")stock[index]=value;else for(int n=0;n<value;n++)if(!parcelsOrder(index))stock[index]++; /* preserve legacy overflow as inventory */ }
     } else if (key == "workshop_machine") {
         int outlet, on, panel;
         if (in >> index >> outlet >> on >> panel && index >= 0 && index < (int)machines.size() &&
-            outlet >= -1 && outlet < (int)outlets.size() && (on == 0 || on == 1) &&
+            (outlet==-1 || isOutlet(outlet)) && (on == 0 || on == 1) &&
             (panel == 0 || panel == 1)) {
             Machine m;
             m.devId = gDevs[index].id;
@@ -1642,7 +1568,7 @@ bool workshopRead(const std::string &line) {
                     ok = false;
                     break;
                 }
-                m.parts[i] = bit;
+                m.parts[i] = bit; if(i>=ATX) m.ends[i-ATX]=bit?3:0;
             }
             if (ok &&
                 (outlet < 0 || (compatibleAC(gDevs[index].body, outlet) &&
@@ -1650,10 +1576,20 @@ bool workshopRead(const std::string &line) {
                 !(m.panel && outlet >= 0))
                 machines[index] = m;
         }
-    } else if (key == "workshop_monitor") {
+    } else if (key=="workshop_cable_ends") {
+        int d, bits[5]; if(in>>d && pc(d) && (in>>bits[0]>>bits[1]>>bits[2]>>bits[3]>>bits[4])
+            && std::all_of(bits,bits+5,[](int n){return n>=0&&n<=3;})){
+            for(int j=0;j<5;++j){machines[d].ends[j]=static_cast<unsigned char>(bits[j]); machines[d].parts[ATX+j]=bits[j]==3;}
+        }
+    } else if (key=="workshop_bench_display") {
+        int ac,d,on; if(in>>ac>>d>>on && (ac==-1 || (isOutlet(ac)&&compatibleAC(benchScreen.pos,ac)&&(!outletUsed(ac)||benchScreen.outlet==ac))) &&
+           (d==-1 || (pc(d)&&videoAvailable(benchMonitorId,d))) && (on==0||on==1)){
+            benchScreen.outlet=ac; benchScreen.pc=d;benchScreen.on=on&&ac>=0;
+        }
+    } else if (key.rfind("workshop_carry",0)==0) return pcCarryRead(line);
+    else if (key == "workshop_monitor") {
         int outlet, d, on;
-        if (in >> index >> outlet >> d >> on && index >= 0 && index < (int)displays.size() && outlet >= -1 &&
-            outlet < (int)outlets.size() && (d == -1 || pc(d)) && (on == 0 || on == 1)) {
+        if (in >> index >> outlet >> d >> on && index >= 0 && index < (int)displays.size() && (outlet==-1||isOutlet(outlet)) && (d == -1 || pc(d)) && (on == 0 || on == 1)) {
             bool used = false;
             for (int i = 0; i < (int)displays.size(); i++)
                 if (i != index && d >= 0 && displays[i].pc == d)
@@ -1669,3 +1605,5 @@ bool workshopRead(const std::string &line) {
     note.clear();
     return true;
 }
+
+#include "workshop_adapters.inc"

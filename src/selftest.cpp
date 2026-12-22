@@ -12,6 +12,10 @@
 
 
 #include "workshop.hpp"
+#include "servicebench.hpp"
+#include "cabling.hpp"
+#include "pc_carry.hpp"
+#include "parcels.hpp"
 #include "settings.hpp"
 #include <chrono>
 #include <filesystem>
@@ -381,6 +385,7 @@ int runLegacyTests() {
 
 } // namespace
 int freeformSaveTests();
+int physicalPersistenceTests();
 int runSelfTests() {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -395,13 +400,14 @@ int runSelfTests() {
     const int legacy = runLegacyTests();
     const int network = networkExtraTests();
     const int hardware = workshopTests();
+    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+physicalPersistenceTests();
     const int freeform = freeformSaveTests();
     const int settings = settingsTests();
     const int apps = uiLogicTests();
     fs::remove(gConfigPath, ec);
     fs::remove(dir, ec);
     gConfigPath = prior;
-    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, freeform=%d, settings=%d, apps=%d\n",
-                legacy, network, hardware, freeform, settings, apps);
-    return (legacy || network || hardware || freeform || settings || apps) ? 1 : 0;
+    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, physical=%d, freeform=%d, settings=%d, apps=%d\n",
+                legacy, network, hardware, physical, freeform, settings, apps);
+    return (legacy || network || hardware || physical || freeform || settings || apps) ? 1 : 0;
 }

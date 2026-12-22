@@ -9,6 +9,7 @@
 #include "settings.hpp"
 #include "workshop.hpp"
 #include <filesystem>
+#include <sstream>
 
 Font gFontReg, gFontBold, gFontMono;
 
@@ -269,12 +270,21 @@ AppLayout appsLayout(const PanelLayout& L, int dev) {
 Rectangle appCardRect(const PanelLayout& L, int idx) {
     return {L.body.x + 20, L.body.y + 56 + idx * 76.0f, L.body.width - 40, 66};
 }
+Rectangle desktopIconRect(const PanelLayout& L, int idx) {
+    const float w = (L.body.width - 64.f) / 3.f;
+    const float h = (L.body.height - 114.f) / 2.f;
+    return {L.body.x + 20.f + (idx % 3) * (w + 12.f),
+            L.body.y + 56.f + (idx / 3) * (h + 12.f), w, h};
+}
 
 float dhcpStatusY(const PanelLayout& L) { return L.body.y + L.body.height - 86; }
 
 // состояние окна
 bool sPanelOpen = false;
 int  sPanelDev = -1;
+int  sPanelMonitor = -1;    // -1: device console; -2: service bench monitor; others: physical monitors
+MonitorState sLastSignal = MonitorState::Off;
+int  sDesktopSelection = 0;
 int  sPanelTab = 0;          // 0 Обзор · 1 Приложения · 2 Терминал
 int  sAppScreen = 0;         // 0 список · 1 сети · 2 DHCP-сервер · 4 журнал DHCP · 5 веб-панель R-1 · 6 заявки
 int  sAppIf = 0;             // выбранный интерфейс в «Сетевых настройках»
@@ -312,52 +322,98 @@ bool uiRouterWebAvailable(int dev) {
 }
 bool uiPanelOpen() { return sPanelOpen; }
 int  uiPanelDev() { return sPanelDev; }
+int  uiPanelMonitor() { return sPanelMonitor; }
+
+namespace {
+bool localDesktop() { return sPanelMonitor != -1; }
+bool panelInteractive() {
+    if (!sPanelOpen || sPanelDev < 0 || sPanelDev >= (int)gDevs.size()) return false;
+    if (localDesktop()) return workshopMonitorPc(sPanelMonitor) == sPanelDev &&
+        workshopMonitorState(sPanelMonitor) == MonitorState::Desktop;
+    return gDevs[sPanelDev].kind != "pc" && workshopBooted(sPanelDev);
+}
+void resetPanelContents(int dev) {
+    sPanelDev = dev;
+    sPanelTab = localDesktop() ? 1 : 0;
+    sDesktopSelection = 0;
+    sAppScreen = 0; sAppIf = 0; sEditField = -1; sEditBuf.clear(); sAppOut.clear();
+    sTermLines.clear(); sTermScroll = 0; sInput.clear(); sHistPos = -1; sHist.clear();
+    if (dev >= 0 && dev < (int)gDevs.size() && panelInteractive()) {
+        termPush({fmt("%s · локальный терминал", gDevs[dev].label.c_str()), NC_CYAN});
+        termPush({"CLI в стиле Cisco IOS: enable → configure terminal → interface <имя>. help — команды.", NC_DIM});
+        termPush({"ipconfig — адреса и интерфейсы; show running-config — конфигурация.", NC_DIM});
+        termPush({"", NC_WHITE});
+    }
+    if (IsWindowReady()) drainChars();
+}
+void refreshPanelSignal() {
+    if (!localDesktop()) return;
+    const auto now = workshopMonitorState(sPanelMonitor);
+    const int pc = workshopMonitorPc(sPanelMonitor);
+    if (now != sLastSignal || pc != sPanelDev) {
+        sLastSignal = now;
+        resetPanelContents(pc);
+    }
+}
+} // namespace
+bool uiPanelDesktopReady() { return localDesktop() && panelInteractive(); }
 
 void uiClosePanel() {
     if (!sPanelOpen) return;
     sPanelOpen = false;
     sPanelDev = -1;
+    sPanelMonitor = -1;
     sInput.clear();
     sHistPos = -1;
     sEditField = -1;
     sEditBuf.clear();
     // Возвращаем захват мыши. DisableCursor() переставляет указатель в центр экрана —
     // гасим возможный скачок камеры по времени (а не по числу кадров).
-    if (!gShotMode) {
+    if (!gShotMode && IsWindowReady()) {
         DisableCursor();
         playerSuppressLook(0.30);
     }
 }
 
+void uiOpenMonitor(int monitor) {
+    if (monitor != -2 && (monitor < 0 || monitor >= workshopMonitorCount())) return;
+    if (sPanelOpen) uiClosePanel();
+    if (uiLaptopOpen()) uiCloseLaptop();
+    sPanelOpen = true;
+    sPanelMonitor = monitor;
+    sLastSignal = workshopMonitorState(monitor);
+    resetPanelContents(workshopMonitorPc(monitor));
+    gPending = -1; gHover = -1; gHoverDev = -1; sHelp = false;
+    if (!gShotMode && IsWindowReady()) EnableCursor();
+}
+
 void uiOpenPanel(int dev) {
     if (dev < 0 || dev >= (int)gDevs.size()) return;
-    if (!workshopBooted(dev)) {
-        addToast("Устройство не работает: проверь питание и комплектующие (H).", NC_AMBER);
+    if (gDevs[dev].kind == "pc") {
+        const int monitor = workshopMonitorForPc(dev);
+        if (monitor == -1) {
+            addToast("Нет подключённого монитора. Подключи питание и видеокабель в мастерской.", NC_AMBER);
+            return;
+        }
+        uiOpenMonitor(monitor);
         return;
     }
-    if (gDevs[dev].kind == "pc" && !workshopDisplayReady(dev)) {
-        addToast("Нет изображения. Проверь питание монитора и его видеокабель (H).", NC_AMBER);
+    if (!workshopBooted(dev)) {
+        addToast("Устройство не работает: проверь питание (H).", NC_AMBER);
         return;
     }
     if (sPanelOpen) uiClosePanel();
     if (uiLaptopOpen()) uiCloseLaptop();
-    sPanelOpen = true;
-    sPanelDev = dev;
-    sPanelTab = 0;
-    sAppScreen = 0; sAppIf = 0; sEditField = -1; sEditBuf.clear(); sAppOut.clear();
-    gPending = -1; gHover = -1; gHoverDev = -1;
-    sHelp = false;
-    sTermLines.clear(); sTermScroll = 0; sInput.clear(); sHistPos = -1;
-    termPush({fmt("%s · %s · терминал", gDevs[dev].label.c_str(), devKindRu(gDevs[dev].kind)), NC_CYAN});
-    termPush({"CLI в стиле Cisco IOS: 'enable' → 'configure terminal' → 'interface <имя>'. 'help' — команды.", NC_DIM});
-    termPush({"Подсказка: 'ipconfig' — адреса и интерфейсы, 'show running-config' — вся конфигурация.", NC_DIM});
-    termPush({"", NC_WHITE});
-    drainChars();
-    if (!gShotMode) EnableCursor();
+    sPanelOpen = true; sPanelMonitor = -1;
+    resetPanelContents(dev);
+    gPending = -1; gHover = -1; gHoverDev = -1; sHelp = false;
+    if (!gShotMode && IsWindowReady()) EnableCursor();
 }
-
 void uiPanelSetTab(int tab) {
+    refreshPanelSignal();
+    if (!panelInteractive()) return;
     sPanelTab = std::max(0, std::min(2, tab));
+    if (localDesktop() && sPanelTab == 1) sAppScreen = 0;
     sEditField = -1;
     sEditBuf.clear();
     sAppOut.clear();
@@ -366,7 +422,8 @@ void uiPanelSetTab(int tab) {
 }
 
 void uiPanelExecute(const std::string& cmd) {
-    if (!sPanelOpen || sPanelDev < 0) return;
+    refreshPanelSignal();
+    if (!panelInteractive()) return;
     const std::string prompt = cliPrompt(sPanelDev) + cmd;
     bool clear = false, close = false;
     std::vector<NetLine> out;
@@ -493,12 +550,26 @@ void submitAppEdit() {
     if (ok) cancelEdit();
 }
 
+void openDesktopIcon(int i) {
+    if (!panelInteractive() || !localDesktop() || i < 0 || i > 5) return;
+    sDesktopSelection = i;
+    if (i == 1) { uiPanelSetTab(2); return; }
+    if (i == 5) { uiPanelSetTab(0); return; }
+    static const int screens[] = {1,0,4,6,5};
+    setAppScreen(screens[i]);
+}
 void updateAppsMouse(const PanelLayout& L, Vector2 mp) {
     int dev = sPanelDev;
     if (dev < 0) return;
     AppLayout A = appsLayout(L, dev);
 
     if (sAppScreen == 0) {
+        if (localDesktop()) {
+            for (int i = 0; i < 6; ++i) if (CheckCollisionPointRec(mp, desktopIconRect(L,i))) {
+                openDesktopIcon(i); return;
+            }
+            return;
+        }
         int nApps = devIsSwitch(dev) ? 0 : 5;
         for (int i = 0; i < nApps; i++) {
             if (!CheckCollisionPointRec(mp, appCardRect(L, i))) continue;
@@ -601,6 +672,14 @@ void updateAppsMouse(const PanelLayout& L, Vector2 mp) {
 // ═══════════════════════════ ОКНО УСТРОЙСТВА: ОБНОВЛЕНИЕ ═══════════════════════════
 void uiUpdatePanel() {
     if (!sPanelOpen) return;
+    refreshPanelSignal();
+    if (!panelInteractive()) {
+        const auto L = panelLayout(GetScreenWidth()/panelScale(), GetScreenHeight()/panelScale());
+        if (IsKeyPressed(KEY_ESCAPE) || (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+            CheckCollisionPointRec(panelMouse(), L.close))) uiClosePanel();
+        else drainChars();
+        return;
+    }
     const float W = GetScreenWidth()/panelScale(), H = GetScreenHeight()/panelScale();
     PanelLayout L = panelLayout(W, H);
     Vector2 mp = panelMouse();
@@ -618,6 +697,7 @@ void uiUpdatePanel() {
     if (IsKeyPressed(KEY_ESCAPE)) {
         if (sPanelTab == 1 && sEditField >= 0) { cancelEdit(); return; }
         if (sPanelTab == 1 && sAppScreen != 0) { setAppScreen(0); return; }
+        if (localDesktop() && sPanelTab != 1) { uiPanelSetTab(1); setAppScreen(0); return; }
         uiClosePanel();
         return;
     }
@@ -626,6 +706,15 @@ void uiUpdatePanel() {
         return;
     }
 
+    if (localDesktop() && sPanelTab == 1 && sAppScreen == 0) {
+        for (int i = 0; i < 6; ++i) if (IsKeyPressed(KEY_ONE + i)) { openDesktopIcon(i); return; }
+        if (IsKeyPressed(KEY_LEFT)) sDesktopSelection = (sDesktopSelection + 5) % 6;
+        if (IsKeyPressed(KEY_RIGHT)) sDesktopSelection = (sDesktopSelection + 1) % 6;
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_DOWN)) sDesktopSelection = (sDesktopSelection + 3) % 6;
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) openDesktopIcon(sDesktopSelection);
+        drainChars();
+        return;
+    }
     if (sPanelTab == 2) {
         int wheel = (int)GetMouseWheelMove();
         if (wheel > 0) sTermScroll += 3;
@@ -763,7 +852,47 @@ void DrawAppCard(const PanelLayout& L, int idx, const std::string& badge, const 
     DrawStr(gFontReg, 13, open, r.x + r.width - 18 - ow, r.y + 24, hov ? NC_CYAN : Color{118, 140, 166, 235});
 }
 
+void DrawDesktopHome(const PanelLayout& L, int dev) {
+    const auto& d = gDevs[dev];
+    const Rectangle b = L.body;
+    DrawRectangleGradientV((int)b.x,(int)b.y,(int)b.width,(int)b.height,
+                           {27,56,75,255},{9,23,37,255});
+    // A simple custom wallpaper, not an operating-system screenshot.
+    DrawTriangle({b.x+b.width*.64f,b.y},{b.x+b.width,b.y+b.height*.58f},
+                 {b.x+b.width,b.y},{25,72,81,120});
+    DrawTriangle({b.x,b.y+b.height},{b.x+b.width*.44f,b.y+b.height},
+                 {b.x,b.y+b.height*.24f},{20,64,78,100});
+    DrawStr(gFontBold,20,"Рабочий стол",b.x+20,b.y+12,NC_WHITE);
+    DrawStr(gFontReg,14,d.hostname+"  •  SYSADMIN-OS",b.x+200,b.y+16,NC_DIM);
+    static const char* names[] = {"Настройки сети","Терминал","Журнал DHCP","Заявки","Веб-панель R-1","О компьютере"};
+    static const char* glyphs[] = {"NET",">_","LOG","TKT","WEB","SYS"};
+    static const char* hints[] = {"IPv4 / DHCP","Локальные команды","Аренды и события","Работа офиса","Виртуальный браузер","Комплектующие и статус"};
+    static const Color colors[] = {NC_GREEN,NC_CYAN,NC_VIOL,NC_AMBER,NC_CYAN,NC_WHITE};
+    const Vector2 mp = panelMouse();
+    for (int i=0;i<6;++i) {
+        const Rectangle r = desktopIconRect(L,i);
+        const bool selected=i==sDesktopSelection, hover=CheckCollisionPointRec(mp,r);
+        DrawRectangleRounded(r,.10f,8,selected?Color{29,65,84,255}:hover?Color{23,48,66,247}:Color{17,35,49,225});
+        DrawRectangleRoundedLinesEx(r,.10f,8,selected?2.f:1.f,selected?NC_CYAN:Color{60,92,112,215});
+        const float cx=r.x+r.width*.5f;
+        const Rectangle ic={cx-24.f,r.y+13,48,40};
+        DrawRectangleRounded(ic,.30f,8,Shade(colors[i],.25f));
+        DrawRectangleRoundedLinesEx(ic,.30f,8,1.3f,colors[i]);
+        DrawStrCentered(gFontMono,15,glyphs[i],cx,ic.y+20,colors[i]);
+        DrawStrCentered(gFontBold,16,names[i],cx,r.y+70,NC_WHITE);
+        DrawStrCentered(gFontReg,12,hints[i],cx,r.y+92,NC_DIM);
+        DrawStr(gFontMono,13,std::to_string(i+1),r.x+10,r.y+10,NC_DIM);
+    }
+    const float y=b.y+b.height-32;
+    DrawRectangleRec({b.x,y,b.width,32},{8,20,30,255});
+    bool linked=false; for (int pi:d.ports) if (portHasCable(pi)) linked=true;
+    DrawCircle((int)(b.x+18),(int)(y+16),4.f,linked?NC_GREEN:NC_AMBER);
+    DrawStr(gFontReg,13,linked?"Ethernet: линк есть":"Ethernet: нет линка",b.x+31,y+8,NC_WHITE);
+    DrawStrCentered(gFontReg,13,"1–6 / стрелки + Enter · ЛКМ · Esc в офис",b.x+b.width*.60f,y+16,NC_DIM);
+}
+
 void DrawAppsList(const PanelLayout& L, int dev) {
+    if (localDesktop()) { DrawDesktopHome(L,dev); return; }
     const DeviceInfo& D = gDevs[dev];
     if (devIsSwitch(dev)) {
         float cy = L.body.y + L.body.height * 0.5f - 40;
@@ -1246,7 +1375,7 @@ void DrawAppsTab(const PanelLayout& L, int dev) {
     AppLayout A = appsLayout(L, dev);
     if (sAppScreen == 0) {
         DrawAppsList(L, dev);
-        DrawStr(gFontReg, 13, "Tab — переключить вкладку · Esc — закрыть окно", L.body.x + 20, L.body.y + L.body.height - 26, {118, 140, 166, 240});
+        if (!localDesktop()) DrawStr(gFontReg, 13, "Tab — переключить вкладку · Esc — закрыть окно", L.body.x + 20, L.body.y + L.body.height - 26, {118, 140, 166, 240});
         return;
     }
     Vector2 mp = panelMouse();
@@ -1313,8 +1442,62 @@ void DrawTerminalTab(const PanelLayout& L, const DeviceInfo& D) {
     (void)mp;
 }
 
+void DrawAboutComputer(const PanelLayout& L, int dev) {
+    const auto& d=gDevs[dev]; const auto status=workshopPcStatus(dev);
+    const float bx=L.body.x+22, by=L.body.y+18, half=(L.body.width-56.f)/2.f;
+    DrawStr(gFontBold,24,"О компьютере",bx,by,NC_WHITE);
+    DrawStr(gFontReg,14,d.label+"  •  "+d.hostname+"  •  ОС запущена",bx,by+34,NC_GREEN);
+    DrawStr(gFontBold,14,"СОСТАВ И ПОДКЛЮЧЕНИЯ",bx,by+75,NC_DIM);
+    const size_t split=(status.size()+1)/2;
+    for (size_t i=0;i<status.size();++i) {
+        const float x=bx+(i>=split?half+12:0), y=by+101+float(i>=split?i-split:i)*31.f;
+        if (y+28>L.body.y+L.body.height-38) break;
+        DrawRectangleRounded({x,y,half,27},.18f,6,{24,35,49,255});
+        panelScissor(x+5,y,half-10,27);
+        DrawStr(gFontReg,14,status[i],x+10,y+5,NC_WHITE);
+        EndScissorMode();
+    }
+    DrawStr(gFontReg,13,"Реальный состав симуляции · отсутствие деталей проверяется в мастерской (H)",bx,L.body.y+L.body.height-24,NC_DIM);
+}
+
+void DrawInactiveDisplay(const PanelLayout& L,float W,float H) {
+    const Rectangle r=L.win;
+    const MonitorState state=localDesktop()?workshopMonitorState(sPanelMonitor):MonitorState::Off;
+    DrawRectangle(0,0,(int)W,(int)H,{0,0,0,155});
+    DrawRectangleRounded(r,.028f,8,{15,20,27,255});
+    DrawRectangleRoundedLinesEx(r,.028f,8,1.5f,{65,81,99,255});
+    DrawStr(gFontBold,24,localDesktop()?"Монитор":"Устройство",r.x+26,r.y+18,NC_WHITE);
+    DrawStr(gFontReg,14,localDesktop()?"Локальный физический экран":"Устройство недоступно",r.x+26,r.y+52,NC_DIM);
+    const bool hov=CheckCollisionPointRec(panelMouse(),L.close);
+    DrawRectangleRounded(L.close,.4f,8,hov?Color{66,30,34,255}:Color{22,28,40,255});
+    DrawRectangleRoundedLinesEx(L.close,.4f,8,1.2f,{70,84,104,220});
+    DrawStrCentered(gFontMono,14,"Esc  закрыть",L.close.x+L.close.width*.5f,L.close.y+L.close.height*.5f,NC_WHITE);
+    const Rectangle screen={r.x+24,r.y+92,r.width-48,r.height-156};
+    DrawRectangleRec(screen,{3,5,8,255}); // power off: pixels remain black
+    DrawRectangleLinesEx(screen,2,{31,42,52,255});
+    const float cx=screen.x+screen.width/2, cy=screen.y+screen.height/2;
+    if (state==MonitorState::NoSignal) {
+        DrawRectangleRounded({cx-130,cy-39,260,78},.16f,8,{25,31,37,255});
+        DrawStrCentered(gFontBold,22,"Нет сигнала",cx,cy-9,NC_WHITE);
+        DrawStrCentered(gFontReg,14,"HDMI / DP",cx,cy+21,NC_DIM);
+    } else if (state==MonitorState::Bios) {
+        DrawStr(gFontMono,22,"SYSADMIN BIOS / POST",screen.x+34,screen.y+36,NC_WHITE);
+        DrawStr(gFontMono,17,"POST завершён. Операционная система не загружена.",screen.x+34,screen.y+88,NC_AMBER);
+        DrawStr(gFontMono,15,"Проверь накопитель и его питание/данные SATA.",screen.x+34,screen.y+126,NC_DIM);
+        DrawStr(gFontMono,14,"Приложения и терминал недоступны.",screen.x+34,screen.y+165,NC_DIM);
+    }
+    const char* hint=!localDesktop()?"Устройство выключено или не работает":state==MonitorState::Off?"Экран без питания или выключен":state==MonitorState::NoSignal?"Монитор включён, сигнал ПК отсутствует":"Сигнал есть, ОС не запущена";
+    DrawCircle((int)(r.x+36),(int)(r.y+r.height-36),5,state==MonitorState::Off?NC_DIM:NC_AMBER);
+    DrawStr(gFontReg,14,hint,r.x+51,r.y+r.height-45,NC_DIM);
+}
 void DrawDevicePanel() {
-    if (!sPanelOpen || sPanelDev < 0) return;
+    if (!sPanelOpen) return;
+    const float SW = GetScreenWidth()/panelScale(), SH = GetScreenHeight()/panelScale();
+    if (!panelInteractive()) {
+        Camera2D pc{}; pc.zoom=panelScale(); BeginMode2D(pc);
+        DrawInactiveDisplay(panelLayout(SW,SH),SW,SH); EndMode2D();
+        return;
+    }
     const DeviceInfo& D = gDevs[sPanelDev];
     const float W = GetScreenWidth()/panelScale(), H = GetScreenHeight()/panelScale();
     PanelLayout L = panelLayout(W, H);
@@ -1334,6 +1517,7 @@ void DrawDevicePanel() {
     int up = 0;
     for (int pi : D.ports) if (gPorts[pi].link >= 0) up++;
     std::string sub = fmt("%s  ·  портов: %d, подключено кабелями: %d", devKindRu(D.kind), (int)D.ports.size(), up);
+    if (localDesktop()) sub = "SYSADMIN-OS · локальный экран · HDMI/DP · ОС запущена";
     if (devIsRouter(sPanelDev)) sub += D.dhcpServer ? "  ·  DHCP-сервер включён" : "  ·  DHCP-сервер выключен";
     DrawStr(gFontReg, 14, sub, r.x + 26, r.y + 52, ColorAlpha(D.accent, 235));
 
@@ -1344,7 +1528,7 @@ void DrawDevicePanel() {
                     closeHov ? Color{255, 190, 184, 255} : Color{176, 192, 212, 255});
 
     // ── вкладки ──
-    const char* tabNames[3] = {"Обзор", "Приложения", "Терминал"};
+    const char* tabNames[3] = {localDesktop()?"О компьютере":"Обзор", localDesktop()?"Рабочий стол":"Приложения", "Терминал"};
     for (int i = 0; i < 3; i++) {
         bool act = (sPanelTab == i);
         bool hov = CheckCollisionPointRec(mp, L.tabs[i]);
@@ -1366,7 +1550,7 @@ void DrawDevicePanel() {
     } else {
         DrawRectangleRounded(L.body, 0.02f, 8, {16, 21, 32, 255});
         DrawRectangleRoundedLinesEx(L.body, 0.02f, 8, 1.2f, {40, 52, 72, 255});
-        DrawDeviceOverview(D, L);
+        if (localDesktop()) DrawAboutComputer(L,sPanelDev); else DrawDeviceOverview(D, L);
     }
     EndMode2D();
 }
@@ -1526,7 +1710,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
 
     // ── нижняя строка управления ──
     if (!laptopOpen) {
-        std::string ctrlLine = "H — оборудование · O — магазин · T — доставка · F2 — база знаний · F1 — управление · Esc — пауза";
+        std::string ctrlLine = "G — взять / положить · B — в инвентарь · H — сервис · O — магазин · T — монтаж · F1 — помощь";
         PillStyle cs;
         cs.bg = {8, 12, 18, 190}; cs.border = {40, 52, 70, 170}; cs.text = {150, 168, 190, 235};
         cs.padX = 14; cs.padY = 5; cs.line = 1.0f;
@@ -1550,10 +1734,10 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
             {settingsKeyName(A::Forward) + "/" + settingsKeyName(A::Back), "Перемещение; мышь — обзор. Остальные клавиши можно изменить в паузе."},
             {settingsKeyName(A::Use) + " / ЛКМ", "Наведи прицел на первый, затем второй свободный Ethernet-порт."},
             {settingsKeyName(A::Cut), "Убрать Ethernet-кабель. ПКМ отменяет выбор первого разъёма."},
-            {settingsKeyName(A::Device), "Открыть устройство под прицелом: обзор, приложения, терминал."},
-            {settingsKeyName(A::Laptop), "Ноутбук: devices → connect pc1 → enable. Проводить настройку можно и без монитора."},
-            {"H / O / T", "Мастерская / заказ деталей / выдача и размещение."},
-            {"F2", "База знаний: как собрать ПК, проложить кабели и проверить DHCP."},
+            {settingsKeyName(A::Device), "Открыть монитор или панель сетевого устройства под прицелом."},
+            {settingsKeyName(A::Laptop), "Удалённая диагностика: devices → connect pc1 → enable. Только CLI, без рабочего стола."},
+            {"O / E / G / B", "Магазин / открыть коробку / взять или положить / в инвентарь."},
+            {"F2", "База знаний. H — сервис установленного на верстаке ПК, T — монтаж."},
             {"F1 / Esc", "Справка / пауза. В паузе: чувствительность, управление и экран."},
         };
         float y = pr.y + 90;
@@ -1613,5 +1797,66 @@ int uiLogicTests() {
     check(!submitPoolEdit() && pool.endHost==150,"GUI limits range to current subnet host space");
     sPanelDev=-1; sEditField=-1; sEditBuf.clear(); sAppOut.clear();
     buildScene();
+    const bool oldShot=gShotMode; gShotMode=true;
+    const int localPc=findDevice("pc1"), monitor=workshopMonitorForPc(localPc);
+    check(monitor>=0 && workshopMonitorState(monitor)==MonitorState::Desktop,"physical monitor reports the starting desktop");
+    if (monitor>=0) {
+        int outlet=-1;
+        std::ostringstream monitorSave; workshopWrite(monitorSave);
+        std::istringstream monitorRecords(monitorSave.str()); std::string monitorRecord;
+        while (std::getline(monitorRecords,monitorRecord)) {
+            std::istringstream row(monitorRecord); std::string key; int id=0, ac=-1;
+            if (row>>key>>id>>ac && key=="workshop_monitor" && id==monitor) { outlet=ac; break; }
+        }
+        check(outlet>=0,"starting monitor power state is serializable");
+        uiOpenMonitor(monitor);
+        check(uiPanelDesktopReady() && uiPanelMonitor()==monitor && sPanelTab==1,"monitor opens interactive desktop by default");
+        openDesktopIcon(0);
+        check(sPanelTab==1 && sAppScreen==1,"desktop network icon opens the real network application");
+        uiPanelSetTab(1); openDesktopIcon(5);
+        check(sPanelTab==0,"desktop About icon opens hardware information");
+        cliResetAll();
+        const auto initialPrompt=cliPrompt(localPc);
+        // Legacy monitor records are retained as a physical state input to the simulation.
+        workshopRead(fmt("workshop_monitor %d -1 %d 0",monitor,localPc));
+        uiPanelSetTab(2); uiPanelExecute("enable");
+        check(workshopMonitorState(monitor)==MonitorState::Off && !uiPanelDesktopReady() &&
+              sPanelTab==1 && cliPrompt(localPc)==initialPrompt,"power loss blocks existing desktop tab and local CLI");
+        workshopRead(fmt("workshop_monitor %d %d -1 1",monitor,outlet));
+        uiOpenMonitor(monitor);
+        check(uiPanelOpen() && workshopMonitorState(monitor)==MonitorState::NoSignal &&
+              !uiPanelDesktopReady() && uiPanelDev()==-1,"powered disconnected display is no-signal, not a desktop");
+        uiPanelSetTab(2); uiPanelExecute("enable");
+        check(sPanelTab==1 && cliPrompt(localPc)==initialPrompt,"unplugged display cannot open terminal or dispatch command");
+        uiClosePanel(); uiOpenPanel(localPc);
+        check(!uiPanelOpen(),"opening PC directly cannot bypass missing video cable");
+        workshopRead(fmt("workshop_monitor %d %d %d 1",monitor,outlet,localPc));
+        uiOpenPanel(localPc);
+        check(uiPanelDesktopReady() && sPanelMonitor==monitor,"restored physical video reopens the desktop");
+        // Exercise the real simulated POST/OS split using the saved machine record.
+        std::ostringstream saved; workshopWrite(saved);
+        std::istringstream records(saved.str()); std::string record, original;
+        while (std::getline(records,record)) {
+            const auto fields=splitWs(record);
+            if (fields.size()>9 && fields[0]=="workshop_machine" && fields[1]==std::to_string(localPc)) {
+                original=record; break;
+            }
+        }
+        check(!original.empty(),"local PC state is serializable");
+        if (!original.empty()) {
+            auto fields=splitWs(original); fields[9]="0"; // fifth hardware component: SSD
+            std::string missingDisk;
+            for (const auto& field:fields) { if (!missingDisk.empty()) missingDisk+=' '; missingDisk+=field; }
+            workshopRead(missingDisk);
+            uiPanelSetTab(2); uiPanelExecute("enable");
+            check(workshopMonitorState(monitor)==MonitorState::Bios && !uiPanelDesktopReady() &&
+                  cliPrompt(localPc)==initialPrompt,"POST without SSD shows BIOS, blocks all local OS actions");
+            workshopRead(original);
+            uiOpenMonitor(monitor);
+            check(uiPanelDesktopReady(),"restoring storage restores interactive desktop");
+        }
+    }
+    uiClosePanel(); gShotMode=oldShot;
+    cliResetAll(); buildScene();
     return errors;
 }
