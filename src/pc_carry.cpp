@@ -1,4 +1,5 @@
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "network.hpp"
 #include "player.hpp"
 #include "app.hpp"
@@ -160,7 +161,7 @@ bool pcCarryOccupied(AABB2 rectangle,int exceptDev) {
     return false;
 }
 bool pcCarryBegin(int dev,std::string* reason) {
-    if(!pc(dev)||pcCarryActive()) {report(reason,"Нельзя поднять этот предмет."); return false;}
+    if(!pc(dev)||pcCarryActive()||serverMoveActive()) {report(reason,"Нельзя поднять этот предмет."); return false;}
     std::string why;
     if(!workshopPcCarryAllowed(dev,why)) {report(reason,why);return false;}
     for(int i:gDevs[dev].ports) if(i>=0&&i<(int)gPorts.size()&&gPorts[i].link>=0) {

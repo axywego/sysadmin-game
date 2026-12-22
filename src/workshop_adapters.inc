@@ -141,8 +141,29 @@ std::vector<CarryDesk> workshopPcCarryDesks(){
     for(int i=0;i<(int)furniture.size();++i){auto& f=furniture[i]; if(f.type==Desk)out.push_back({i,footprint(Desk,f.pos,f.rotation),.815f,f.rotation});}
     return out;
 }
+bool workshopServerCarryAllowed(int d,std::string& reason){
+    if(!valid(d)||gDevs[d].id!="srv1"||d>=(int)machines.size()){reason="Сервер не найден.";return false;}
+    if(machines[d].on||machines[d].outlet>=0){reason="Выключите сервер и отсоедините сетевой шнур питания.";return false;}
+    if(parcelHeldSku()>=0||pcCarryActive()){reason="Сначала освободите руки.";return false;}
+    for(int p:gDevs[d].ports)if(p>=0&&p<(int)gPorts.size()&&gPorts[p].link>=0){reason="Отсоедините все Ethernet-кабели сервера.";return false;}
+    reason.clear();return true;
+}
+std::vector<ServerSupport> workshopServerSupports(){
+    std::vector<ServerSupport> out;for(int i=0;i<(int)furniture.size();i++){const auto&f=furniture[i];if(f.type==Desk||f.type==Rack)out.push_back({i,footprint(f.type,f.pos,f.rotation),f.pos,f.type==Rack?.32f:.815f,f.type==Rack?(f.rotation+2)%4:f.rotation,f.type==Rack});}return out;
+}
+bool workshopServerDockFree(int id,AABB2 box,std::string& reason){
+    if(id==ServerOriginalRack||(id>=0&&id<(int)furniture.size()&&furniture[id].type==Rack)){reason.clear();return true;}
+    auto monitorConflict=[&](Vector3 p,int rot){return intersects(box,footprint(Monitor,p,rot),.04f);};
+    if(id==PcDeskService){if(monitorConflict(PcServiceMonitor,0)){reason="На верстаке стоит монитор.";return false;}}
+    else if(id==PcDeskLeft||id==PcDeskRight){int mi=id==PcDeskLeft?0:1;float cx=mi==0?-4.3f:4.3f;
+        if(monitorConflict(displays[mi].pos,0)){reason="На столе стоит монитор.";return false;}
+        if(intersects(box,{cx-.35f,-3.53f,cx+.35f,-3.26f},.03f)){reason="Здесь уже клавиатура.";return false;}}
+    else if(id>=0&&id<(int)furniture.size()&&furniture[id].type==Desk){for(auto&f:furniture)if(f.parent==id&&f.type==Monitor&&monitorConflict(f.pos,f.rotation)){reason="На столе стоит монитор.";return false;}}
+    else{reason="Нет подходящей опоры для сервера.";return false;}reason.clear();return true;
+}
 bool workshopPcCarryDockFree(int dev,int support,Vector3 body,int rotation,std::string& reason){
     const auto b=footprint(PC,body,rotation);
+    if(serverMoveOccupied(b)){reason="Место занято сервером.";return false;}
     (void)dev; // active PC occupancy is checked in pcCarryPlace, not while restoring a layout
     auto monitorConflict=[&](Vector3 p,int rot){return intersects(b,footprint(Monitor,p,rot),.04f);};
     if(support==PcDeskService){if(monitorConflict(PcServiceMonitor,0)){reason="На этом месте стоит тестовый монитор.";return false;}}
@@ -181,6 +202,7 @@ namespace {
 using K=CableJackKind;
 constexpr K NoJack=K::None;
 int deviceRot(int id){
+    if(id==serverMoveDev())return serverMoveRotation();
     if(pc(id)&&pcCarryManaged(id))return pcCarryRotation(id);
     for(const auto& f:furniture)if(f.type!=Monitor&&f.dev==id && f.dev>=0)return f.rotation;
     return 0;
@@ -198,8 +220,8 @@ ConnectorHost deviceHost(int d){
     if(dev.id=="sw1")return {"switch",{0,1.45f,-5.86f},{1.f,.17f,.26f},180.f};
     if(dev.id=="r1")return {"router",{6.1f,1.48f,-5.86f},{.74f,.15f,.26f},180.f};
     if(dev.id=="isp1")return {"router",{7.f,1.62f,-5.86f},{.34f,.22f,.22f},180.f};
-    // Highest of six actual rack server units; Ethernet terminates at the separate patch panel above.
-    if(dev.id=="srv1")return {"server",{-7.40f,.29f+5*.245f,-1.2f},{.94f,.17f,.70f},-90.f};
+    // Functional chassis plus its attached patch strip share serverMove's physical dock.
+    if(dev.id=="srv1")return {"server",serverMoveCenter(),ServerAssetSize,90.f*serverMoveRotation()};
     if(dev.id=="prn1")return {"printer",{6.30f,1.345f,4.30f},{.64f,.40f,.46f},0.f};
     if(dev.kind=="switch"||dev.kind=="router")
         return {dev.kind=="switch"?"switch":"router",dev.body,
@@ -283,7 +305,7 @@ void workshopCableJacks(std::vector<CableJack>& v){
     for(int i=0;i<(int)displays.size();++i)if(pc(displays[i].pc))pcToDisplay[displays[i].pc]=i;
     if(pc(benchScreen.pc))pcToDisplay[benchScreen.pc]=benchMonitorId;
     for(int i=0;i<(int)machines.size();++i){
-        if(!valid(i)||pcCarryIsHeld(i))continue;
+        if(!valid(i)||pcCarryIsHeld(i)||serverMoveIsHeld(i))continue;
         const auto& m=machines[i]; const std::string label=gDevs[i].label+" · ";
         add(K::DeviceAC,i,deviceJack(K::DeviceAC,i),deviceNormal(K::DeviceAC,i),label+"вход питания",m.outlet>=0,m.outlet>=0?K::Outlet:NoJack,m.outlet);
         linkOutlet(m.outlet,K::DeviceAC,i);
@@ -305,7 +327,7 @@ bool workshopCableConnect(K a,int ai,K b,int bi){
     if(a==K::Outlet){std::swap(a,b);std::swap(ai,bi);}
     if(a==K::MonitorVideo){std::swap(a,b);std::swap(ai,bi);}
     if(b==K::Outlet && isOutlet(bi) && !outletUsed(bi)){
-        if(a==K::DeviceAC && valid(ai) && !pcCarryIsHeld(ai) && vlen(vsub(deviceJack(a,ai),outletPos(bi)))<=acCableLimit) return plugMachine(ai,bi);
+        if(a==K::DeviceAC && valid(ai) && !pcCarryIsHeld(ai) && !serverMoveIsHeld(ai) && vlen(vsub(deviceJack(a,ai),outletPos(bi)))<=acCableLimit) return plugMachine(ai,bi);
         if(a==K::MonitorAC && display(ai) && display(ai)->outlet<0 && vlen(vsub(monitorJack(a,ai),outletPos(bi)))<=acCableLimit){
             display(ai)->outlet=bi; return true;
         }
@@ -328,7 +350,7 @@ bool workshopCableDisconnect(K kind,int id){
     return false;
 }
 bool workshopCablePower(K kind,int id){
-    if(kind==K::DevicePower && valid(id) && !pcCarryIsHeld(id) && machines[id].outlet>=0){
+    if(kind==K::DevicePower && valid(id) && !pcCarryIsHeld(id) && !serverMoveIsHeld(id) && machines[id].outlet>=0){
         bool prev=machines[id].on;setPower(id,!prev);return machines[id].on!=prev;}
     if(kind==K::MonitorPower&&display(id)&&display(id)->outlet>=0){auto& m=*display(id);m.on=!m.on;return true;}
     return false;

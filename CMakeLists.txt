@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(SysAdminGame VERSION 0.8.1 LANGUAGES C CXX)
+project(SysAdminGame VERSION 0.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,11 +28,17 @@ endif()
 file(GLOB extra_sources CONFIGURE_DEPENDS
     "src/workshop*.cpp" "src/settings*.cpp" "src/*_tests.cpp")
 add_executable(sao
-    main.cpp src/plug_visibility.cpp src/assets3d.cpp src/flex_cable.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
-    src/network.cpp src/cli.cpp src/config.cpp src/tickets.cpp
+    main.cpp src/startup.cpp src/plug_visibility.cpp src/assets3d.cpp src/flex_cable.cpp src/parcels.cpp src/servicebench.cpp src/cabling.cpp src/pc_carry.cpp
+    src/server_move.cpp src/network.cpp src/cli.cpp src/config.cpp src/tickets.cpp
     src/world.cpp src/player.cpp src/app.cpp src/ui.cpp src/laptop.cpp src/selftest.cpp
     ${extra_sources}
 )
+if(WIN32)
+    enable_language(RC)
+    configure_file(resources/sao.rc.in "${CMAKE_CURRENT_BINARY_DIR}/sao.rc" @ONLY)
+    target_sources(sao PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/sao.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/sao.rc" PROPERTIES OBJECT_DEPENDS "${PROJECT_SOURCE_DIR}/assets/branding/sao.ico")
+endif()
 target_include_directories(sao PRIVATE src)
 target_link_libraries(sao PRIVATE raylib)
 if(MSVC)
@@ -59,10 +65,20 @@ install(TARGETS sao RUNTIME DESTINATION .)
 install(DIRECTORY assets DESTINATION .)
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME sao.mesh-surfaces COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_mesh_faces.py")
+        set_tests_properties(sao.mesh-surfaces PROPERTIES TIMEOUT 90)
+    endif()
     add_test(NAME sao.selftest COMMAND sao --selftest)
     set_tests_properties(sao.selftest PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
     option(SAO_ENABLE_UI_TEST "Include the hidden-window game input test (requires an available graphics context)" OFF)
     if(SAO_ENABLE_UI_TEST)
+        add_test(NAME sao.startup COMMAND sao --hidden --noconfig --no-help
+            --startup-shot "${CMAKE_CURRENT_BINARY_DIR}/startup-verification.png"
+            --shot "${CMAKE_CURRENT_BINARY_DIR}/startup-first-game-frame.png" --frames 2)
+        set_tests_properties(sao.startup PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90
+            PASS_REGULAR_EXPRESSION "fallbacks=0 screenshot=PASS")
         add_test(NAME sao.art-acceptance COMMAND sao --art-test)
         set_tests_properties(sao.art-acceptance PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
         add_test(NAME sao.ui-acceptance COMMAND sao --ui-test)

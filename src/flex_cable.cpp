@@ -16,9 +16,9 @@ Vector3 unit(Vector3 a,Vector3 fallback={0,0,1}) {
 }
 float radius(FlexCableKind kind) {
     switch(kind) {
-        case FlexCableKind::AC:return .007f;
-        case FlexCableKind::HDMI:return .0055f;
-        case FlexCableKind::Ethernet:return .0045f;
+        case FlexCableKind::AC:return .009f;
+        case FlexCableKind::HDMI:return .007f;
+        case FlexCableKind::Ethernet:return .007f;
         default:return .004f;
     }
 }
@@ -61,7 +61,7 @@ Color material(FlexCableKind kind,Color id) {
     if(kind==FlexCableKind::AC)return {43,42,42,255};
     if(kind==FlexCableKind::HDMI)return {34,37,43,255};
     if(kind==FlexCableKind::Ethernet) {
-        auto soft=[](int v){return (unsigned char)(34+v*.45f);};
+        auto soft=[](int v){return (unsigned char)(20+v*.39f);};
         return {soft(id.r),soft(id.g),soft(id.b),255};
     }
     auto soft=[](int v){return (unsigned char)(20+v*.59f);};
@@ -103,6 +103,7 @@ void plug(Vector3 center,Vector3 normal,FlexCableKind kind,Color col,bool applia
 }
 namespace {
 constexpr float clearance=.018f;
+constexpr float surfaceSkin=.003f;
 float flatDist(Vector3 a,Vector3 b) {
     return sqrtf((a.x-b.x)*(a.x-b.x)+(a.z-b.z)*(a.z-b.z));
 }
@@ -241,7 +242,7 @@ Landing landing(Vector3 socket,Vector3 normal,Vector3 other,float plug,float r,f
     float highest=floorY-.001f;
     for(int i=0;i<(int)supports.size();++i) {
         const auto& s=supports[i];
-        if(!proper(s.bounds)||s.topY>l.lead.y-.004f||s.topY<highest||s.topY<=floorY+.001f)continue;
+        if(s.overlay||!proper(s.bounds)||s.topY>l.lead.y-.004f||s.topY<highest||s.topY<=floorY+.001f)continue;
         // Exact lead footprint chooses the support actually under the socket;
         // a lead just over a tabletop edge may still land on its lip.
         if(!inside(l.lead,s.bounds,.075f)||!inside(socket,s.bounds,.12f)||
@@ -302,6 +303,67 @@ Egress descend(const Landing& l,Vector3 dest,float floorY,float r,
     }
     return best;
 }
+// A textile runner/mat is a measured thin raised layer on a support, not
+// a separate island. Add bounded physical ramps before its edge and run
+// flush across the actual textile surface rather than hiding inside it.
+bool segmentInterval(Vector3 a,Vector3 b,AABB2 box,float& lo,float& hi) {
+    lo=0;hi=1;
+    auto axis=[&](float v,float d,float mn,float mx) {
+        if(fabsf(d)<1e-8f)return v>=mn&&v<=mx;
+        float x=(mn-v)/d,y=(mx-v)/d;if(x>y)std::swap(x,y);
+        lo=std::max(lo,x);hi=std::min(hi,y);return lo<=hi;
+    };
+    return axis(a.x,b.x-a.x,box.x0,box.x1)&&axis(a.z,b.z-a.z,box.z0,box.z1);
+}
+std::vector<Vector3> applyRaisedLayers(const std::vector<Vector3>& path,float r,const std::vector<CableSupport>& supports) {
+    if(path.size()<2)return path;
+    std::vector<CableSupport> layers;
+    for(const auto& support:supports)if(support.overlay)layers.push_back(support);
+    if(layers.empty())return path;
+    constexpr float ramp=.027f;
+    const float plateauPad=r+.017f; // plateau extends beyond lip, rounding cannot hit fabric
+    auto lift=[&](Vector3 p) {
+        const float initialY=p.y;
+        for(const auto& layer:layers) {
+            const float top=layer.topY+r+surfaceSkin;
+            if(initialY>=top||top-initialY>.055f)continue;
+            const AABB2 box=expand(layer.bounds,plateauPad);
+            const float dx=std::max({box.x0-p.x,0.f,p.x-box.x1});
+            const float dz=std::max({box.z0-p.z,0.f,p.z-box.z1});
+            const float weight=clampf(1.f-std::max(dx,dz)/ramp,0,1);
+            p.y=std::max(p.y,initialY+(top-initialY)*weight);
+        }
+        return p;
+    };
+    std::vector<Vector3> out;out.reserve(path.size()+layers.size()*6);
+    push(out,path.front());
+    for(size_t i=1;i<path.size();++i) {
+        const Vector3 a=path[i-1],b=path[i];
+        std::vector<float> stations{1.f};
+        if(flatDist(a,b)>.001f) {
+            for(const auto& layer:layers) {
+                const float top=layer.topY+r+surfaceSkin;
+                // Horizontal surface runs crossing raised relief only. For a
+                // vertical drop the landing point is lifted below, too.
+                if(std::min(a.y,b.y)>top||std::max(a.y,b.y)<top-.055f)continue;
+                for(float pad:{plateauPad+ramp,plateauPad}) {
+                    float lo=0,hi=0;
+                    if(segmentInterval(a,b,expand(layer.bounds,pad),lo,hi)) {
+                        if(lo>0&&lo<1)stations.push_back(lo);
+                        if(hi>0&&hi<1)stations.push_back(hi);
+                    }
+                }
+            }
+        }
+        std::sort(stations.begin(),stations.end());
+        for(float t:stations) {
+            Vector3 p=vadd(a,vmul(vsub(b,a),t));
+            if(i+1!=path.size()||t<.99999f) p=lift(p);
+            push(out,p);
+        }
+    }
+    return out;
+}
 struct SceneGeometry {
     double frame=-1;
     std::vector<CableSupport> supports;
@@ -326,7 +388,7 @@ void refreshGeometry() {
     worldCableSupports(s);worldCableObstacles(o);
     bool different=s.size()!=geometry.supports.size()||o.size()!=geometry.obstacles.size();
     for(size_t i=0;!different&&i<s.size();++i)
-        different=s[i].topY!=geometry.supports[i].topY||!equalBounds(s[i].bounds,geometry.supports[i].bounds);
+        different=s[i].topY!=geometry.supports[i].topY||s[i].overlay!=geometry.supports[i].overlay||!equalBounds(s[i].bounds,geometry.supports[i].bounds);
     for(size_t i=0;!different&&i<o.size();++i)
         different=o[i].bottomY!=geometry.obstacles[i].bottomY||o[i].topY!=geometry.obstacles[i].topY||
                   !equalBounds(o[i].bounds,geometry.obstacles[i].bounds);
@@ -369,19 +431,38 @@ std::vector<Vector3> planFlexCablePath(Vector3 a,Vector3 na,Vector3 b,Vector3 nb
     if(!same) {
         const auto e=descend(l,m.drop,supportY,r,supports,obstacles);
         const auto f=descend(m,l.drop,supportY,r,supports,obstacles);
-        if(!e.ok||!f.ok)return {};
+        // A physically connected line must remain visible even if a densely
+        // packed support has no graph egress. Fall back to the nearest
+        // actual support lip (never an aerial shortcut).
+        auto escape=[&](const Landing& land,const Egress& existing) {
+            if(existing.ok)return existing;
+            Egress result;
+            if(land.surface<0)return Egress{true,{land.drop},land.drop};
+            const auto box=supports[land.surface].bounds;
+            const Vector3 choices[]={{box.x0,land.surfaceY,land.drop.z},{box.x1,land.surfaceY,land.drop.z},
+                                     {land.drop.x,land.surfaceY,box.z0},{land.drop.x,land.surfaceY,box.z1}};
+            float cost=1e9f;
+            for(auto lip:choices){
+                const float d=flatDist(lip,land.drop);
+                if(d<cost){cost=d;result.ok=true;result.top={land.drop,lip};
+                    result.floor={lip.x,supportY+r+surfaceSkin,lip.z};push(result.top,result.floor);}
+            }
+            return result;
+        };
+        const Egress ea=escape(l,e),fb=escape(m,f);
         const AABB2 room{-ROOM_HX+.012f,-ROOM_HZ+.012f,ROOM_HX-.012f,ROOM_HZ-.012f};
         const float y=supportY+r+.003f;
         auto blocks=obstaclesOn(y,room,r,obstacles);
-        auto floorPath=onSurface(e.floor,f.floor,y,room,blocks);
-        if(floorPath.empty())floorPath={e.floor,f.floor}; // packed floor: retain grounded visible connection
-        append(control,e.top);append(control,floorPath);
-        auto reverse=f.top;std::reverse(reverse.begin(),reverse.end());append(control,reverse);
+        auto floorPath=onSurface(ea.floor,fb.floor,y,room,blocks);
+        if(floorPath.empty())floorPath={ea.floor,fb.floor}; // packed floor: retain grounded visible connection
+        append(control,ea.top);append(control,floorPath);
+        auto reverse=fb.top;std::reverse(reverse.begin(),reverse.end());append(control,reverse);
     }
     push(control,m.drop);push(control,m.lead);push(control,vadd(m.tail,vmul(nb,.030f)));push(control,m.tail);
     // Millimetre cable bend, preserving support edges and horizontal route
     // elevations. Convex rounded corners cannot arc through thick supports.
-    return roundPath(control,.014f,std::min(supportY+r+.002f,std::min(l.tail.y,m.tail.y)));
+    return roundPath(applyRaisedLayers(control,r,supports),.014f,
+                     std::min(supportY+r+.002f,std::min(l.tail.y,m.tail.y)));
 }
 std::vector<Vector3> buildFlexCablePath(Vector3 a,Vector3 na,Vector3 b,Vector3 nb,
                                        FlexCableKind kind,float supportY,bool plugs) {
@@ -391,17 +472,16 @@ std::vector<Vector3> buildFlexCablePath(Vector3 a,Vector3 na,Vector3 b,Vector3 n
     return planFlexCablePath(a,na,b,nb,kind,geometry.supports,geometry.obstacles,supportY,plugs);
 }
 namespace {
-void drawTube(const std::vector<Vector3>& path,FlexCableKind kind,Color id) {
-    if(path.size()<2)return;
-    const float r=radius(kind);
-    const Color col=material(kind,id);
-    constexpr int sides=6;
-    constexpr float cosines[sides]={1,.5f,-.5f,-1,-.5f,.5f};
-    constexpr float sines[sides]={0,.8660254f,.8660254f,0,-.8660254f,-.8660254f};
+constexpr int tubeSides=8;
+struct TubeRing { std::array<Vector3,tubeSides> pos,normal; };
+std::vector<TubeRing> makeRings(const std::vector<Vector3>& path,float r) {
+    constexpr int sides=tubeSides;
+    constexpr float h=.707106781f;
+    constexpr float cosines[sides]={1,h,0,-h,-1,-h,0,h};
+    constexpr float sines[sides]={0,h,1,h,0,-h,-1,-h};
     // Consecutive rings share a transported orthogonal frame. Unlike a series
     // of cylinders this has no cap seams, exploding intersections or gaps.
-    struct Ring { std::array<Vector3,sides> pos,normal; };
-    std::vector<Ring> rings(path.size());
+    std::vector<TubeRing> rings(path.size());
     Vector3 prior{};
     for(size_t i=0;i<path.size();++i) {
         const Vector3 t=unit(vsub(path[std::min(i+1,path.size()-1)],path[i?i-1:0]));
@@ -414,6 +494,21 @@ void drawTube(const std::vector<Vector3>& path,FlexCableKind kind,Color id) {
             rings[i].pos[j]=vadd(path[i],vmul(rings[i].normal[j],r));
         }
     }
+    return rings;
+}
+template<class F> void visitTubeFaces(size_t base,size_t end,F&& face) {
+    for(size_t i=base;i<end;++i)
+        for(int j=0;j<tubeSides;++j) {
+            const int k=(j+1)%tubeSides;
+            face(i,j,i,k,i+1,k);
+            face(i,j,i+1,k,i+1,j);
+        }
+}
+void drawTube(const std::vector<Vector3>& path,FlexCableKind kind,Color id) {
+    if(path.size()<2)return;
+    const Color col=material(kind,id);
+    const auto rings=makeRings(path,radius(kind));
+    constexpr int sides=tubeSides;
     ++gRenderWork.cables;
     gRenderWork.baselineTriangles+=18*8*4;
     gRenderWork.submittedTriangles+=2*sides*(rings.size()-1);
@@ -428,16 +523,14 @@ void drawTube(const std::vector<Vector3>& path,FlexCableKind kind,Color id) {
         const size_t end=std::min(base+64,rings.size()-1);
         rlCheckRenderBatchLimit((int)((end-base)*sides*6));
         rlSetTexture(0);rlBegin(RL_TRIANGLES);
-        for(size_t i=base;i<end;++i)
-            for(int j=0;j<sides;++j) {
-                const int k=(j+1)%sides;
-                vertex(i,j);vertex(i,k);vertex(i+1,k);
-                vertex(i,j);vertex(i+1,k);vertex(i+1,j);
-            }
+        visitTubeFaces(base,end,[&](size_t i,int j,size_t k,int l,size_t m,int n){
+            vertex(i,j);vertex(k,l);vertex(m,n);
+        });
         rlEnd();
     }
 }
 }
+float flexCableRadius(FlexCableKind kind) { return radius(kind); }
 void drawFlexCableWaypoints(const std::vector<Vector3>& waypoints,FlexCableKind kind,Color col,float supportY) {
     if(waypoints.size()<2)return;
     const float minY=std::min(supportY+radius(kind)+.002f,std::min(waypoints.front().y,waypoints.back().y));
@@ -540,6 +633,38 @@ int flexCableTests() {
     const auto small=planFlexCablePath({0,.91f,0},{0,1,0},{.4f,.91f,.1f},{0,1,0},
                                         FlexCableKind::Internal,{}, {},.86f,false);
     check(safe(small,.864f)&&small.size()<20,"internal harness remains above board surface");
+    const std::vector<CableSupport> runner={{{-1.93f,-.29f,1.93f,2.09f},.0155f,true}};
+    const auto crossing=planFlexCablePath({-3,.12f,.9f},{0,1,0},{3,.12f,.9f},{0,1,0},
+                                         FlexCableKind::Ethernet,runner,{});
+    const float cableR=radius(FlexCableKind::Ethernet);
+    bool reliefClear=safe(crossing,cableR);
+    bool onRunner=false,onBare=false;
+    for(size_t i=1;i<crossing.size();++i)for(int j=0;j<=32;++j) {
+        const auto p=vadd(crossing[i-1],vmul(vsub(crossing[i],crossing[i-1]),j/32.f));
+        if(inside(p,runner[0].bounds)) {
+            reliefClear=reliefClear&&p.y-cableR>=runner[0].topY-.0005f;
+            if(fabsf(p.y-(runner[0].topY+cableR+surfaceSkin))<.003f)onRunner=true;
+        } else if(p.x<-2.08f||p.x>2.08f) {
+            if(fabsf(p.y-(cableR+surfaceSkin))<.003f)onBare=true;
+        }
+    }
+    check(reliefClear&&onRunner&&onBare,"runner-crossing cable follows actual raised textile top without burying or floating");
+    const std::vector<CableSupport> mat={{{-1,-1,3,1},.8f},{{.4f,-.7f,1.6f,.7f},.818f,true}};
+    const auto tablet=planFlexCablePath(a,na,b,nb,FlexCableKind::HDMI,mat,{});
+    bool matClear=safe(tablet,.80f);
+    for(size_t i=1;i<tablet.size();++i)for(int j=0;j<=16;++j){
+        const auto p=vadd(tablet[i-1],vmul(vsub(tablet[i],tablet[i-1]),j/16.f));
+        if(inside(p,mat[1].bounds))matClear=matClear&&p.y-radius(FlexCableKind::HDMI)>=mat[1].topY-.0005f;
+    }
+    check(matClear,"desk lead climbs over measured ESD mat rather than sinking into it");
+    const auto straightRings=makeRings({{0,.023f,0},{1,.023f,0},{1.4f,.08f,0}},.007f);
+    bool outward=true;int faces=0;
+    visitTubeFaces(0,straightRings.size()-1,[&](size_t i,int j,size_t k,int l,size_t m,int n){
+        const auto p=straightRings[i].pos[j],q=straightRings[k].pos[l],r=straightRings[m].pos[n];
+        const auto normal=vadd(vadd(straightRings[i].normal[j],straightRings[k].normal[l]),straightRings[m].normal[n]);
+        outward=outward&&vdot(cross(vsub(q,p),vsub(r,p)),normal)>0; ++faces;
+    });
+    check(outward&&faces==32,"actual tube face winding is outward for floor span and raised transition");
     check(planFlexCablePath(a,na,a,nb,FlexCableKind::HDMI,desk,{}).empty(),"degenerate cable skipped");
     return errors;
 }

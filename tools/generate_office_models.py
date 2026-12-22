@@ -26,7 +26,7 @@ def desk(s):
         s.box((x,-.22,0),(.055,.055,.74),"steel",bevel=.008)
     s.box((0,.11,.375),(.79,.48,.045),"graphite",bevel=.012)
     s.box((0,.20,.423),(.69,.04,.06),"steel",bevel=.006)
-    s.cylinder((.34,.4975,.34),.043,.005,"black",sides=12)
+    s.cylinder((.34,.5009,.34),.043,.005,"black",sides=12)
 
 
 def rack(s):
@@ -37,18 +37,18 @@ def rack(s):
         s.box((x,0,.03),(.08,.88,.90),"charcoal",bevel=.012)
         for z in (-.43,.43):
             s.box((x,0,z),(.065,.92,.07),"steel",bevel=.006)
-        s.box((x*.92,0,-.415),(.055,.88,.05),"silver")
+        s.box((x*.92,0,-.415),(.055,.873,.05),"silver")
         for i in range(13):
             y=-.38+i*.063
             s.box((x*.92,y,-.445),(.023,.026,.008),"black")
-    s.box((0,0,.465),(.84,.9,.03),"vent",bevel=.004)
+    s.box((0,0,.465),(.834,.896,.028),"vent",bevel=.004)
     for z in (-.27,.0,.27):
-        s.box((0,-.36,z),(.84,.04,.44),"graphite",bevel=.004)
+        s.box((0,-.36,z),(.829,.04,.265),"graphite",bevel=.004)
     for y in (-.43,.43):
         for x in (-.37,.37):
             s.cylinder((x,y,-.483),.014,.016,"silver",axis="z",sides=8)
     for x in (-.33,.33):
-        s.box((x,-.49,0),(.14,.02,.80),"rubber",bevel=.004)
+        s.box((x,-.50,0),(.14,.016,.80),"rubber",bevel=.004)
 
 
 def monitor(s):
@@ -87,16 +87,16 @@ def switch(s):
     for x in (-.48,.48):
         s.box((x,0,-.44),(.018,.92,.12),"steel",bevel=.003)
         for y in (-.3,.3):
-            s.cylinder((x,y,-.495),.016,.01,"silver",axis="z",sides=8)
+            s.cylinder((x,y,-.498),.016,.013,"silver",axis="z",sides=8)
     for n in range(13):
         s.box((-.40+n*.062,.432,.27),(.038,.012,.22),"vent",bevel=.002)
     s.box((.45,.22,-.473),(.04,.04,.02),"cyan")
 
 
 def router(s):
-    s.box((0,0,0),(.96,.72,.98),"charcoal",bevel=.065)
+    s.box((0,0,.02),(.96,.72,.94),"charcoal",bevel=.065)
     s.box((0,-.39,0),(.87,.10,.90),"rubber",bevel=.018)
-    s.box((0,-.03,-.465),(.84,.50,.016),"graphite",bevel=.01)
+    s.box((0,-.03,-.4665),(.84,.50,.016),"graphite",bevel=.01)
     for i in range(4):
         x=-.225+i*.14
         port(s,x,-.01,-.470,.12,.32)
@@ -112,7 +112,7 @@ def router(s):
 
 def server(s):
     # Managed rack server, dual bay faces and removable handles.
-    s.box((0,0,0),(1,.88,.99),"graphite",bevel=.018)
+    s.box((0,0,.027),(1,.88,.936),"graphite",bevel=.018)
     s.box((0,0,-.470),(.96,.82,.026),"steel",bevel=.007)
     for i in range(4):
         x=-.35+i*.19
@@ -121,7 +121,7 @@ def server(s):
         s.box((x,-.225,-.484),(.09,.055,.005),"blue")
         for j in range(4):
             s.box((x-.052+j*.034,.20,-.486),(.019,.087,.004),"vent")
-    s.box((.41,0,-.480),(.12,.61,.006),"black",bevel=.003)
+    s.box((.41,0,-.4825),(.12,.61,.006),"black",bevel=.003)
     for y in (.22,.1,-.02):
         s.cylinder((.414,y,-.486),.023,.008,"cyan" if y>0 else "amber",axis="z",sides=8)
     for x in (-.48,.48):
@@ -269,7 +269,7 @@ def light(s):
     for x in (-.435,.435):
         s.box((x,-.27,0),(.035,.18,.82),"graphite",bevel=.005)
     for z in (-.35,.35):
-        s.box((0,.46,z),(.65,.08,.08),"steel",bevel=.01)
+        s.box((0,.473,z),(.65,.08,.08),"steel",bevel=.01)
 
 
 def door(s):
@@ -306,7 +306,7 @@ def heater(s):
         s.box((x,.39,-.11),(.066,.06,.60),"silver",bevel=.009)
     s.box((0,-.47,.13),(.88,.06,.63),"steel",bevel=.008)
     s.cylinder((.46,.32,.13),.058,.08,"silver",axis="x",sides=12)
-    s.cylinder((.489,.32,.13),.072,.022,"plastic",axis="x",sides=12)
+    s.cylinder((.493,.32,.13),.072,.022,"plastic",axis="x",sides=12)
 
 
 def laptop(s):
@@ -329,14 +329,14 @@ def laptop(s):
 def printer(s):
     # Desktop laser printer, stepped paper cassette, output tray and control panel.
     s.box((0,-.17,.045),(.99,.62,.91),"cream",bevel=.055)
-    s.box((0,.22,.11),(.96,.54,.78),"white",bevel=.06)
+    s.box((0,.22,.108),(.96,.54,.78),"white",bevel=.06)
     s.box((0,-.17,-.417),(.87,.41,.13),"graphite",bevel=.02)
     s.box((0,-.18,-.483),(.75,.24,.033),"charcoal",bevel=.014)
     s.box((0,-.23,-.497),(.27,.045,.006),"silver",bevel=.006)
     s.box((0,.07,-.296),(.83,.13,.19),"vent",bevel=.018)
     s.box((0,.045,-.36),(.73,.046,.27),"black",bevel=.008)
     s.box((0,.483,.064),(.70,.034,.57),"charcoal",bevel=.018)
-    s.box((0,.49,.07),(.61,.02,.49),"white")
+    s.box((0,.495,.07),(.61,.02,.49),"white")
     s.box((.32,.37,-.298),(.24,.12,.11),"graphite",bevel=.014)
     s.box((.29,.377,-.354),(.10,.055,.008),"screen",bevel=.003)
     s.cylinder((.40,.376,-.354),.022,.008,"cyan",axis="z",sides=10)

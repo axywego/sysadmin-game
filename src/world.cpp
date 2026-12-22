@@ -4,7 +4,9 @@
 // world.cpp — сборка сцены и вся 3D-отрисовка офиса (комната, мебель, железо, порты, кабели).
 #include "world.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "assets3d.hpp"
+#include "window_decor.hpp"
 #include "flex_cable.hpp"
 #include "app.hpp"
 #include "workshop.hpp"
@@ -14,7 +16,7 @@
 void worldDrawDesk(Vector3 floorCenter, float width, float depth, float topY, float yaw) {
     Vector3 center={floorCenter.x,topY*.5f,floorCenter.z};
     const bool sideways=std::abs(std::sin(yaw*DEG2RAD))>.7f;
-    artContactShadow({floorCenter.x,.022f,floorCenter.z},(sideways?depth:width)*.56f,(sideways?width:depth)*.62f,.18f);
+    artContactShadow({floorCenter.x,.002f,floorCenter.z},(sideways?depth:width)*.56f,(sideways?width:depth)*.62f,.18f);
     if(drawAsset3D("desk",center,{width,topY,depth},yaw)) return;
     rlPushMatrix();rlTranslatef(floorCenter.x,0,floorCenter.z);rlRotatef(yaw,0,1,0);
     DrawCube({0,topY-.035f,0},width,.07f,depth,{156,108,66,255});
@@ -258,7 +260,7 @@ void drawWorkstation(int variant) {
 }
 
 void drawChair(float cx, float cz) {
-    artContactShadow({cx,.025f,cz},.38f,.44f,.14f);
+    artContactShadow({cx,.002f,cz},.38f,.44f,.14f);
     if(drawAsset3D("chair",{cx,.575f,cz},{.64f,1.15f,.70f},0.f))return;
     const Color fab  = {52, 66, 88, 255};
     const Color dark = {26, 30, 38, 255};
@@ -270,64 +272,48 @@ void drawChair(float cx, float cz) {
 }
 
 void drawWindow(float sx) {
-    const float cy = 1.95f, cz = 1.6f, w = 2.8f, h = 1.5f;
-    float gx = sx * 11.985f;
-    DrawCube({gx, cy, cz}, 0.02f, h, w, {18, 32, 62, 255});
-    // огоньки ночного города
-    for (int i = 0; i < 16; i++) {
-        float lz = cz - w * 0.5f + 0.2f + fmodf(i * 0.6180339f, 1.0f) * (w - 0.4f);
-        float ly = cy - h * 0.5f + 0.2f + fmodf(i * 0.381966f + 0.13f, 1.0f) * (h - 0.4f);
-        float lw = 0.05f + 0.05f * fmodf(i * 0.27f, 1.0f);
-        Color lc = (i % 3 == 0) ? Color{255, 214, 130, 255}
-                 : (i % 3 == 1) ? Color{140, 200, 255, 255}
-                                : Color{255, 170, 90, 255};
-        DrawCube({gx - sx * 0.012f, ly, lz}, 0.008f, 0.035f, lw, lc);
+    constexpr float cy=(RoomDecor::windowBottom+RoomDecor::windowTop)*.5f;
+    constexpr float cz=RoomDecor::windowZ,w=RoomDecor::windowWidth,h=RoomDecor::windowTop-RoomDecor::windowBottom;
+    // The side wall has a real opening. Glass is only a single lightly tinted transparent plane.
+    if(RoomDecor::possiblyVisible(sx,playerCamera())) RoomDecor::glass(sx);
+    const Color frame{128,139,145,255},seal{75,87,90,255};
+    const float fx=sx*11.96f;
+    // Recessed outer sill and double frame casing leave the opening visible, including the exterior geometry.
+    for(float side:{-1.f,1.f}) {
+        DrawCube({fx,cy+side*(h*.5f+.026f),cz},.13f,.073f,w+.15f,frame);
+        DrawCube({fx,cy,cz+side*(w*.5f+.026f)},.13f,h,.073f,frame);
+        DrawCube({sx*12.165f,cy+side*(h*.5f-.023f),cz},.07f,.045f,w,seal);
+        DrawCube({sx*12.165f,cy,cz+side*(w*.5f-.023f)},.07f,h,.045f,seal);
     }
-    const Color frame = {104, 114, 132, 255};
-    float fx = sx * 11.96f;
-    DrawCube({fx, cy + h * 0.5f + 0.035f, cz}, 0.07f, 0.07f, w + 0.14f, frame);
-    DrawCube({fx, cy - h * 0.5f - 0.035f, cz}, 0.07f, 0.07f, w + 0.14f, frame);
-    DrawCube({fx, cy, cz - w * 0.5f - 0.035f}, 0.07f, h, 0.07f, frame);
-    DrawCube({fx, cy, cz + w * 0.5f + 0.035f}, 0.07f, h, 0.07f, frame);
-    DrawCube({fx, cy, cz}, 0.055f, h, 0.045f, frame);
-    DrawCube({fx, cy + 0.05f, cz}, 0.055f, 0.045f, w, frame);
-    DrawCube({sx * 11.90f, cy - h * 0.5f - 0.085f, cz}, 0.16f, 0.04f, w + 0.24f, {140, 150, 166, 255});
+    DrawCube({fx,cy,cz},.115f,h,.065f,frame);
+    DrawCube({fx,cy+.05f,cz},.105f,.052f,w,frame);
+    DrawCube({sx*11.91f,RoomDecor::windowBottom-.066f,cz},.28f,.055f,w+.27f,{182,192,185,255});
+    DrawCube({sx*11.883f,RoomDecor::windowBottom-.103f,cz},.12f,.025f,w+.26f,{133,146,144,255});
+}
+void drawSideWall(float sx,Color wallCol) {
+    // Four solid wall segments surround an actual hole, instead of drawing a faux window on a solid cube.
+    // World collision is unchanged; the player never crosses the exterior boundary.
+    constexpr float zmin=-6.3f,zmax=6.3f,ymin=0.f,ymax=3.4f;
+    constexpr float a=RoomDecor::windowZ-RoomDecor::windowWidth*.5f,b=RoomDecor::windowZ+RoomDecor::windowWidth*.5f;
+    constexpr float low=RoomDecor::windowBottom,high=RoomDecor::windowTop;
+    const float x=sx*12.1f;
+    drawBoxShaded({x,(ymin+ymax)*.5f,(zmin+a)*.5f},{.2f,ymax-ymin,a-zmin},wallCol);
+    drawBoxShaded({x,(ymin+ymax)*.5f,(b+zmax)*.5f},{.2f,ymax-ymin,zmax-b},wallCol);
+    drawBoxShaded({x,(ymin+low)*.5f,(a+b)*.5f},{.2f,low-ymin,b-a},wallCol);
+    drawBoxShaded({x,(high+ymax)*.5f,(a+b)*.5f},{.2f,ymax-high,b-a},wallCol);
 }
 
 void drawServerRack() {
+    // Fixed rack and five decorative units remain; the functional sixth chassis and
+    // its attached I/O strip are owned and rendered by server_move.cpp.
     if(drawAsset3D("rack",{-7.42f,1.f,-1.2f},{1.10f,2.f,.78f},-90.f)) {
-        for(int i=0;i<6;i++) {
-            float y=.29f+i*.245f;
-            if(!drawAsset3D("server",{-7.40f,y,-1.2f},{.94f,.17f,.70f},-90.f))
-                DrawCube({-7.40f,y,-1.2f},.70f,.17f,.94f,{46,52,64,255});
-        }
-        // Upper patch panel supports the two authoritative Ethernet jacks and routes leads down its front rails.
-        DrawCube({-7.06f,1.76f,-1.2f},.12f,.09f,.95f,{40,48,55,255});
-        DrawCube({-7.41f,1.695f,-1.2f},.76f,.04f,1.0f,{66,76,82,255});
-        for(float z:{-1.70f,-.70f})DrawCube({-7.00f,.98f,z},.038f,1.80f,.034f,{64,75,82,255});
-        return;
+        for(int i=0;i<5;i++){float y=.29f+i*.245f;if(!drawAsset3D("server",{-7.40f,y,-1.2f},{.94f,.17f,.70f},-90.f))DrawCube({-7.40f,y,-1.2f},.70f,.17f,.94f,{46,52,64,255});}
+        DrawCube({-7.41f,1.410f,-1.2f},.76f,.04f,1.0f,{66,76,82,255});
+        for(float z:{-1.70f,-.70f})DrawCube({-7.00f,.98f,z},.038f,1.80f,.034f,{64,75,82,255});return;
     }
-    drawBoxShaded({-7.42f, 1.0f, -1.2f}, {0.78f, 2.0f, 1.1f}, {26, 29, 37, 255});
-    DrawCube({-7.022f, 1.0f, -1.2f}, 0.03f, 1.92f, 1.04f, {38, 43, 54, 255});
-    DrawCube({-7.0f, 1.0f, -1.685f}, 0.03f, 1.92f, 0.03f, {72, 82, 100, 255});
-    DrawCube({-7.0f, 1.0f, -0.715f}, 0.03f, 1.92f, 0.03f, {72, 82, 100, 255});
-    for (int r = 0; r < 6; r++) {
-        float y = .29f + r * .245f;
-        DrawCube({-7.0f, y, -1.2f}, 0.025f, 0.16f, 0.92f,
-                 (r % 2) ? Color{46, 52, 64, 255} : Color{40, 46, 58, 255});
-        DrawCube({-6.982f, y, -0.98f}, 0.012f, 0.045f, 0.42f, {20, 23, 30, 255});
-        for (int k = 0; k < 3; k++) {
-            bool on = workshopBooted(findDevice("srv1")) && ((r * 3 + k) % 4) != 0;
-            Color lc = (k == 0) ? Color{90, 255, 150, 255}
-                     : (k == 1) ? Color{255, 200, 80, 255}
-                                : Color{80, 190, 255, 255};
-            if (!on) lc = Shade(lc, 0.3f);
-            DrawCube({-6.978f, y + 0.035f, -1.48f + k * 0.09f}, 0.012f, 0.022f, 0.022f, lc);
-        }
-    }
-    // Preserve the same mounted patch chassis / contact plane even if rack OBJ is missing.
-    DrawCube({-7.06f,1.76f,-1.2f},.12f,.09f,.95f,{40,48,55,255});
-    DrawCube({-7.41f,1.695f,-1.2f},.76f,.04f,1.f,{66,76,82,255});
+    drawBoxShaded({-7.42f,1.0f,-1.2f},{.78f,2.f,1.10f},{26,29,37,255});
+    for(int i=0;i<5;i++)DrawCube({-7.40f,.29f+i*.245f,-1.2f},.70f,.17f,.94f,{46,52,64,255});
+    DrawCube({-7.41f,1.410f,-1.2f},.76f,.04f,1.f,{66,76,82,255});
 }
 
 void drawWallEquipmentShelf(Vector3 p,Vector3 size) {
@@ -368,6 +354,9 @@ void drawPrinter() {
 }
 
 void drawRoom() {
+    const Camera3D decorCamera=playerCamera();
+    RoomDecor::drawOutside(-1.f,decorCamera);
+    RoomDecor::drawOutside( 1.f,decorCamera);
     // Factory-finished neutral tiles and a woven runner, each batched in one
     // textured mesh; visually ground machines without a dark checkerboard.
     if(!drawAsset3D("lab_floor",{0,-.024f,0},{24.0f,.048f,12.0f}))
@@ -379,16 +368,16 @@ void drawRoom() {
     const Color wallCol = {170, 186, 183, 255};
     drawBoxShaded({0, 1.7f, -6.1f}, {24.6f, 3.4f, 0.2f}, wallCol);
     drawBoxShaded({0, 1.7f,  6.1f}, {24.6f, 3.4f, 0.2f}, wallCol);
-    drawBoxShaded({-12.1f, 1.7f, 0}, {0.2f, 3.4f, 12.6f}, wallCol);
-    drawBoxShaded({ 12.1f, 1.7f, 0}, {0.2f, 3.4f, 12.6f}, wallCol);
+    drawSideWall(-1.f,wallCol);
+    drawSideWall( 1.f,wallCol);
     drawBoxShaded({0, 3.3f, 0}, {24.6f, 0.2f, 12.6f}, {176, 187, 178, 255});
 
     // плинтусы
     const Color trim = {74, 87, 87, 255};
-    DrawCube({0, 0.07f, -5.985f}, 24.0f, 0.14f, 0.03f, trim);
-    DrawCube({0, 0.07f,  5.985f}, 24.0f, 0.14f, 0.03f, trim);
-    DrawCube({-11.985f, 0.07f, 0}, 0.03f, 0.14f, 12.0f, trim);
-    DrawCube({ 11.985f, 0.07f, 0}, 0.03f, 0.14f, 12.0f, trim);
+    DrawCube({0, 0.07f, -5.955f}, 23.88f, 0.14f, 0.03f, trim);
+    DrawCube({0, 0.07f,  5.955f}, 23.88f, 0.14f, 0.03f, trim);
+    DrawCube({-11.955f, 0.07f, 0}, 0.03f, 0.14f, 11.94f, trim);
+    DrawCube({ 11.955f, 0.07f, 0}, 0.03f, 0.14f, 11.94f, trim);
 
     // нижняя панель стен (свой "ремонт" в офисе) + молдинг
     const Color wains = {103, 128, 125, 255};
@@ -447,6 +436,9 @@ void drawRoom() {
 
     }
 
+    // Original patterned woven rug hung on the front wall, clear of the door and whiteboard.
+    RoomDecor::drawRug(decorCamera);
+
     // белая доска со стикерами
     if(!drawAsset3D("whiteboard",{1.2f,1.75f,5.94f},{3.3f,1.5f,.07f},0.f)) {
         DrawCube({1.2f,1.75f,5.955f},3.3f,1.5f,.04f,{118,128,146,255});
@@ -465,7 +457,7 @@ void drawRoom() {
 
     // кабель-канал под SW-1
     DrawCube({0, 0.20f, -5.975f}, 13.0f, 0.07f, 0.04f, {48, 56, 70, 255});
-    DrawCube({0, 0.82f, -5.975f}, 0.09f, 1.28f, 0.04f, {48, 56, 70, 255});
+    DrawCube({0, 0.8475f, -5.975f}, 0.09f, 1.225f, 0.04f, {48, 56, 70, 255});
 
     // растение в углу
     if(!drawAsset3D("plant",{7.2f,.68f,-5.2f},{.80f,1.36f,.80f})) {
@@ -484,7 +476,7 @@ void drawPorts3D(float time,int hover,int pending) {
     const float pulse=.5f+.5f*sinf(time*6.f);
     for(int i=0;i<(int)gPorts.size();i++) {
         const Port& p=gPorts[i];
-        if(p.parent>=0||pcCarryIsHeld(p.dev))continue;
+        if(p.parent>=0||pcCarryIsHeld(p.dev)||serverMoveIsHeld(p.dev))continue;
         const bool zf=std::abs(p.normal.z)>std::abs(p.normal.x);
         const Vector3 base=vadd(p.pos,vmul(p.normal,.003f));
         // Small matte metal RJ45 recess at the authoritative physical jack, not a floating block.
@@ -512,7 +504,7 @@ void drawPorts3D(float time,int hover,int pending) {
 void drawCables3D() {
     for(int i=0;i<(int)gPorts.size();i++) {
         const Port& a=gPorts[i];const int j=a.link;
-        if(j<=i||j>=(int)gPorts.size()||pcCarryIsHeld(a.dev)||pcCarryIsHeld(gPorts[j].dev))continue;
+        if(j<=i||j>=(int)gPorts.size()||pcCarryIsHeld(a.dev)||pcCarryIsHeld(gPorts[j].dev)||serverMoveIsHeld(a.dev)||serverMoveIsHeld(gPorts[j].dev))continue;
         const Port& b=gPorts[j];
         if(gRenderLegacyGeometry) drawCable(vadd(a.pos,vmul(a.normal,.036f)),vadd(b.pos,vmul(b.normal,.036f)),a.linkColor);
         else drawFlexCable(a.pos,a.normal,b.pos,b.normal,FlexCableKind::Ethernet,a.linkColor);
@@ -523,7 +515,7 @@ void drawCables3D() {
 // ═══════════════════════════ СБОРКА СЦЕНЫ ═══════════════════════════
 void buildScene() {
     resetPlugVisibility();
-    pcCarryReset();
+    pcCarryReset();serverMoveReset();
     resetTopology();
     gColliders.clear();
     gToasts.clear();
@@ -563,7 +555,8 @@ void buildScene() {
     gDevs[findDevice("pc2")].body  = { 3.42f, 1.05f, -3.55f};
     gDevs[findDevice("sw1")].body  = StaticSwitchCenter;
     gDevs[findDevice("r1")].body   = StaticRouterCenter;
-    gDevs[findDevice("srv1")].body = {-7.3f, 1.2f, -1.2f};
+    gDevs[findDevice("srv1")].body = ServerOriginalCenter;
+    gDevs[findDevice("srv1")].labelPos = {-6.98f,1.900f,-1.20f};
     gDevs[findDevice("prn1")].body = { 6.30f, 1.345f, 4.3f};
     gDevs[findDevice("isp1")].body = StaticIspCenter;
 
@@ -669,7 +662,7 @@ void drawWorld(float time, int hover, int pending) {
     drawIsp();
     drawPrinter();
     workshopDrawWorld();
-    pcCarryDrawWorld();
+    pcCarryDrawWorld();serverMoveDrawWorld();
     drawPorts3D(time, hover, pending);
     drawCables3D();
     // Portable diagnostic laptop is taken out in first person using L.
@@ -694,13 +687,19 @@ void staticWallShelfGeometry(Vector3 p,Vector3 size,std::vector<CableSupport>* s
 void worldCableSupports(std::vector<CableSupport>& out) {
     out.clear();
     out.push_back({{-ROOM_HX,-ROOM_HZ,ROOM_HX,ROOM_HZ},0.f});
+    // Exact top of the visual woven runner and the service ESD mat. These
+    // are raised layers above their supports, not separate suspended desks.
+    out.push_back({{-1.93f,-.29f,1.93f,2.09f},.0155f,true});
+    out.push_back({{PcServiceDesk.x-.12f,PcServiceDesk.z-.46f,
+                    PcServiceDesk.x+1.08f,PcServiceDesk.z+.46f},PcServiceDesk.y+.013f,true});
     worldDeskCableGeometry({-4.3f,0,-3.7f},2.7f,1.18f,.79f,0,&out,nullptr);
     worldDeskCableGeometry({ 4.3f,0,-3.7f},2.7f,1.18f,.79f,0,&out,nullptr);
     worldDeskCableGeometry(PcServiceDesk,2.45f,1.10f,PcServiceDesk.y,0,&out,nullptr);
     out.push_back({{5.82f,3.92f,6.88f,4.68f},1.145f}); // printer cabinet top
     worldRackCableGeometry({-7.42f,0,-1.2f},1.10f,.78f,1,&out,nullptr);
-    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.715f}); // patch panel shelf
-    for(int i=0;i<6;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f+.085f});
+    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.430f});
+    for(int i=0;i<5;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f+.085f});
+    serverMoveCableGeometry(&out,nullptr);
     staticWallShelfGeometry(StaticSwitchCenter,StaticSwitchSize,&out,nullptr);
     staticWallShelfGeometry(StaticRouterCenter,StaticRouterSize,&out,nullptr);
     staticWallShelfGeometry(StaticIspCenter,StaticIspSize,&out,nullptr);
@@ -712,9 +711,9 @@ void worldCableObstacles(std::vector<CableObstacle>& out) {
     worldDeskCableGeometry({ 4.3f,0,-3.7f},2.7f,1.18f,.79f,0,nullptr,&out);
     worldDeskCableGeometry(PcServiceDesk,2.45f,1.10f,PcServiceDesk.y,0,nullptr,&out);
     worldRackCableGeometry({-7.42f,0,-1.2f},1.10f,.78f,1,nullptr,&out);
-    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.675f,1.715f});
-    out.push_back({{-7.12f,-1.675f,-7.f,-.725f},1.715f,1.805f});
-    for(int i=0;i<6;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f-.085f,.29f+i*.245f+.085f});
+    out.push_back({{-7.79f,-1.70f,-7.03f,-.70f},1.390f,1.430f});
+    for(int i=0;i<5;i++)out.push_back({{-7.75f,-1.67f,-7.05f,-.73f},.29f+i*.245f-.085f,.29f+i*.245f+.085f});
+    serverMoveCableGeometry(nullptr,&out);
     out.push_back({{5.85f,3.95f,6.85f,4.65f},0.f,1.09f});
     out.push_back({{5.82f,3.92f,6.88f,4.68f},1.095f,1.145f});
     out.push_back({{5.98f,4.07f,6.62f,4.53f},1.145f,1.545f});

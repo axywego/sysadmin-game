@@ -207,6 +207,7 @@
     }
     closePanel();
     if(serviceActive()||workshopIsOpen()||settingsIsOpen()||cablingHasPending()) key(KEY_ESCAPE);
+#include "server_move_ui_tests.inc"
     check(configLoad(gConfigPath),"restore previous isolated saved world after physical UI acceptance");
     frame();
 }

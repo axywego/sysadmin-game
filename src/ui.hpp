@@ -40,3 +40,5 @@ void uiUpdateLaptop();
 
 bool uiRouterWebAvailable(int dev);
 int uiLogicTests();
+
+int worldLabelTests();

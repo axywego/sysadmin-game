@@ -17,6 +17,7 @@
 #include "servicebench.hpp"
 #include "cabling.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "parcels.hpp"
 #include "settings.hpp"
 #include <chrono>
@@ -412,7 +413,7 @@ int runSelfTests() {
     const int legacy = runLegacyTests();
     const int network = networkExtraTests();
     const int hardware = workshopTests();
-    const int physical=pcCarryTests()+parcelsTests()+cablingTests()+serviceTests()+(physicalPersistenceTests()+flexCableTests()+plugVisibilityTests()+worldCableGeometryTests());
+    const int physical=pcCarryTests()+serverMoveTests()+parcelsTests()+cablingTests()+serviceTests()+(physicalPersistenceTests()+flexCableTests()+plugVisibilityTests()+worldCableGeometryTests());
     const int freeform = freeformSaveTests();
     const int settings = settingsTests();
     const int apps = uiLogicTests();

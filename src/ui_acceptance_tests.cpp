@@ -10,6 +10,7 @@
 #include "servicebench.hpp"
 #include "cabling.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "world.hpp"
 #include <chrono>
 #include <filesystem>
@@ -48,6 +49,7 @@ void frame() {
         workshopDrawOverlay();
     else if (workshopPlacementActive())
         workshopPlacementHud();
+    else if(serverMoveActive())serverMoveDrawHud();
     else if(pcCarryActive())pcCarryDrawHud();
     else {drawHud(cam,playerForward()); if(!uiHelpOpen()&&!uiPanelOpen()&&!uiLaptopOpen()){cablingDrawHud();parcelsDrawHud();}}
     EndDrawing();

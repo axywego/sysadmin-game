@@ -1,4 +1,6 @@
 #include "assets3d.hpp"
+#include "startup.hpp"
+#include "window_decor.hpp"
 // main.cpp — точка входа: разбор аргументов, самопроверка сетевой логики и главный цикл.
 // Вся игровая логика разнесена по модулям в src/ (см. README.md).
 #include "core.hpp"
@@ -17,6 +19,7 @@
 #include "servicebench.hpp"
 #include "cabling.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "render.hpp"
 #include "benchmark_scene.hpp"
 #include <numeric>
@@ -44,7 +47,7 @@ void printUsage() {
     printf("Usage: sao [--no-help] [--link dev:port dev:port ...] [--pending dev:port]\n"
            "           [--panel dev[:overview|apps|term]] [--cmd \"ipconfig\" ...]\n"
            "           [--laptop] [--lcmd \"connect sw1\" ...]\n"
-           "           [--pos x z] [--look x y z] [--shot out.png] [--frames N]\n"
+           "           [--pos x z] [--look x y z] [--shot out.png] [--startup-shot out.png] [--frames N]\n"
            "           [--config sao.conf] [--noconfig] [--selftest] [--ui-test] [--benchmark N] [--benchmark-populated] [--legacy-geometry] [--view shop|hardware|delivery|pause|knowledge] [--hidden]\n"
            "  --config FILE     файл конфигурации (по умолчанию sao.conf, загружается при старте)\n"
            "  --noconfig        не загружать сохранённую конфигурацию\n"
@@ -55,7 +58,7 @@ void printUsage() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string shotPath, pendingSpec, panelSpec, view;
+    std::string shotPath, startupShot, pendingSpec, panelSpec, view;
     bool helpOff = false, hasPos = false, hasLook = false, selfTest = false, laptopFlag = false, noConfig = false;
     float px = 0, pz = 3.9f, lx = 0, ly = 0, lz = 0;
     int shotFrames = 12, benchFrames = 0, shotWidth = 1280, shotHeight = 720;
@@ -68,6 +71,7 @@ int main(int argc, char** argv) {
         if(a=="--art-test")return runArtAcceptance(nullptr);
         if(a=="--art-gallery" && i+1<argc)return runArtAcceptance(argv[i+1]);
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
+        else if (a == "--startup-shot" && i + 1 < argc) startupShot = argv[++i];
         else if (a == "--shot-size" && i + 2 < argc) { shotWidth = std::clamp(atoi(argv[++i]),960,3840); shotHeight = std::clamp(atoi(argv[++i]),540,2160); }
         else if (a == "--view" && i + 1 < argc) view = argv[++i];
         else if (a == "--pos" && i + 2 < argc) { px = (float)atof(argv[++i]); pz = (float)atof(argv[++i]); hasPos = true; }
@@ -96,7 +100,7 @@ int main(int argc, char** argv) {
     if (uiAcceptance) return runUiAcceptance();
 
     SetTraceLogLevel(LOG_WARNING);
-    const bool scripted = benchFrames > 0 || !shotPath.empty();
+    const bool scripted = benchFrames > 0 || !shotPath.empty() || !startupShot.empty();
     renderSetLegacyGeometry(legacyGeometry && benchFrames > 0);
     if (!scripted) settingsLoad();
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE |
@@ -106,17 +110,35 @@ int main(int argc, char** argv) {
     SetWindowMinSize(960, 540);
     SetExitKey(KEY_NULL);          // Esc обрабатываем сами: он не должен закрывать окно raylib
     if (!scripted) settingsApply();
-    else SetTargetFPS(0);
-
-
+    // Respect the user's resolution and fullscreen mode immediately, but do not
+    // impose frame pacing while actual resource uploads are being completed.
+    ClearWindowState(FLAG_VSYNC_HINT);
+    SetTargetFPS(0);
+    StartupScreen startup(startupShot);
+    const auto stopStartup=[&](int code=0){
+        startup.release(); unloadWindowDecor(); unloadAssets3D(); CloseWindow();return code;
+    };
+    if(!startup.frame(1,0,1,"interface / fonts"))return stopStartup();
     uiLoadFonts();
+    startup.fontsReady();
+    if(!startup.frame(1,1,1,"interface / fonts"))return stopStartup();
+
+    if(!startup.frame(2,0,1,"scene / topology / saved session"))return stopStartup();
     buildScene();
     uiSetHelp(!helpOff && !benchFrames);
     gShotMode = scripted;
-
     if (!noConfig && !populated && configFileExists(gConfigPath) && configLoad(gConfigPath)) cliResetAll();
-    if (populated && !prepareBenchmarkScene()) { std::fprintf(stderr,"Incomplete benchmark fixture\n"); CloseWindow(); return 2; }
+    if (populated && !prepareBenchmarkScene()) { std::fprintf(stderr,"Incomplete benchmark fixture\n"); return stopStartup(2); }
     applyLinks(extraLinks);
+    if(!startup.frame(2,1,1,"scene / topology / saved session"))return stopStartup();
+
+    const auto art=preloadAssets3D([&](const AssetPreloadProgress& progress){
+        return startup.frame(3,progress.completed,progress.total,progress.item,progress.failed);
+    });
+    if(art.cancelled)return stopStartup();
+    if(!startup.frame(4,0,2,"decor / textures",art.failed))return stopStartup();
+    RoomDecor::loadRug();
+    if(!startup.frame(4,1,2,"camera / controls / local applications",art.failed))return stopStartup();
 
     if (!pendingSpec.empty()) {
         size_t pos = pendingSpec.find(':');
@@ -168,9 +190,18 @@ int main(int argc, char** argv) {
         if (view == "pause") settingsOpen();
         else if (view == "knowledge" || view == "camera" || view == "controls" || view == "screen") settingsOpenView(view);
         else if (view == "shop" || view == "delivery" || view == "hardware") workshopOpenView(view);
-        else { std::fprintf(stderr, "Unknown --view: %s\n", view.c_str()); CloseWindow(); return 2; }
+        else { std::fprintf(stderr, "Unknown --view: %s\n", view.c_str()); return stopStartup(2); }
     }
 
+    if(!startup.frame(4,2,2,"ready / local simulation",art.failed))return stopStartup();
+    if(!startupShot.empty()){
+        std::printf("STARTUP assets=%d/%d fallbacks=%d screenshot=%s\n",art.loaded,art.total,art.failed,startup.captureSucceeded()?"PASS":"FAIL");
+        if(!startup.captureSucceeded())return stopStartup(2);
+        // QA can combine this with --shot/--benchmark; alone it ends after actual initialization.
+        if(shotPath.empty()&&!benchFrames)return stopStartup();
+    }
+    startup.release();
+    if(!scripted)settingsApply();
     // Захват курсора. После DisableCursor() указатель прыгает в центр — гасим
     // возможный скачок камеры по времени (см. playerSuppressLook).
     if (!gShotMode && !uiPanelOpen() && !uiLaptopOpen() && !settingsIsOpen() && !workshopIsOpen()) {
@@ -207,6 +238,7 @@ int main(int argc, char** argv) {
         else if (settingsIsOpen()) settingsDraw();
         else if (workshopIsOpen()) workshopDrawOverlay();
         else if (workshopPlacementActive()) workshopPlacementHud();
+        else if(serverMoveActive())serverMoveDrawHud();
         else if(pcCarryActive())pcCarryDrawHud();
         else {drawHud(cam, fwd); if (!uiHelpOpen() && !uiPanelOpen() && !uiLaptopOpen()){cablingDrawHud(); parcelsDrawHud();}}
         // Keep the frame meter out of the existing top-left HUD card.
@@ -239,6 +271,7 @@ int main(int argc, char** argv) {
             samples[(size_t)std::ceil(samples.size() * .95)-1]);
     }
     if (!gShotMode) EnableCursor();
+    unloadWindowDecor();
     unloadAssets3D();
     CloseWindow();
     return 0;

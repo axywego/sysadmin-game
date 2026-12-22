@@ -1,5 +1,6 @@
 #include "plug_visibility.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 // player.cpp — камера от первого лица, движение, коллизии и выбор цели под прицелом.
 #include "player.hpp"
 #include "settings.hpp"
@@ -80,7 +81,7 @@ int pickHover(const Camera3D& cam, Vector3 fwd) {
     const Ray ray{cam.position,vmul(fwd,1.f/len)};
     float closest=2.40f;int result=-1;
     for(int i=0;i<static_cast<int>(gPorts.size());++i){
-        const auto& p=gPorts[i]; if(p.dev<0||p.parent>=0||pcCarryIsHeld(p.dev))continue;
+        const auto& p=gPorts[i]; if(p.dev<0||p.parent>=0||pcCarryIsHeld(p.dev)||serverMoveIsHeld(p.dev))continue;
         const Vector3 toward=vsub(p.pos,cam.position);
         if(vdot(toward,ray.direction)<=.02f||vdot(toward,toward)>2.45f*2.45f)continue;
         if(vdot(vsub(cam.position,p.pos),p.normal)<.004f)continue;
@@ -108,6 +109,7 @@ int pickHoverDevice(const Camera3D& cam, Vector3 fwd, int hoverPort) {
     float best = thresh * thresh;
     int bestDev = -1;
     for (int di = 0; di < (int)gDevs.size(); di++) {
+        if(pcCarryIsHeld(di)||serverMoveIsHeld(di))continue;
         const DeviceInfo& d = gDevs[di];
         auto consider = [&](Vector3 p) {
             Vector3 rel = vsub(p, cam.position);

@@ -76,7 +76,7 @@ def tower(name, open_side):
     cyl(s,(-.174,.388,-.542),.011,.010,'cyan','z',12)
     for x in (-.065,.038):
         box(s,(x,.388,-.529),(.074,.035,.012),'silver'); box(s,(x,.388,-.537),(.059,.021,.008),'black')
-        box(s,(x,.381,-.542),(.051,.007,.004),'blue')
+        box(s,(x,.381,-.542),(.051,.004,.004),'blue')
     cyl(s,(.140,.388,-.529),.014,.016,'black','z',12)
     # Rear steel plate and distinct IO, exhaust fan and expansion covers.
     box(s,(0,0,.466),(.84,.86,.032),'steel',.003)
@@ -147,10 +147,10 @@ def bench_case():
     box(s,(0,-.412,0),(.96,.10,.95),'charcoal',.006)
     for x in (-.467,.467):
         box(s,(x,-.007,0),(.049,.79,.96),'steel',.004)
-        box(s,(x,.405,0),(.073,.064,.96),'graphite',.004)
+        box(s,(x,.405,0),(.073,.064,.969),'graphite',.004)
     for z in (-.467,.467):
         box(s,(0,-.007,z),(.94,.79,.049),'steel',.004)
-        box(s,(0,.405,z),(.94,.064,.072),'graphite',.004)
+        box(s,(0,.405,z),(.944,.064,.072),'graphite',.004)
     for x in (-.42,.42):
         for z in (-.41,.41):
             cyl(s,(x,-.325,z),.024,.08,'silver','y',10)
@@ -188,7 +188,7 @@ def motherboard():
             ring(s,(x,.009,z),.024,.009,'copper','y',12)
     # CPU LGA socket frame, contacts and retention lever.
     cx,cz=-.20,-.26
-    box(s,(cx,.014,cz),(.34,.028,.33),'black',.004)
+    box(s,(cx,.014,cz),(.337,.028,.33),'black',.004)
     for x in (cx-.17,cx+.17): box(s,(x,.034,cz),(.025,.022,.34),'silver')
     for z in (cz-.16,cz+.16): box(s,(cx,.034,z),(.34,.022,.025),'silver')
     for i in range(8):
@@ -201,10 +201,10 @@ def motherboard():
         for z in (-.382,.042): box(s,(x,.045,z),(.050,.026,.032),'silver')
     box(s,(-.09,.025,.32),(.62,.050,.043),'plastic')
     box(s,(-.09,.05,.32),(.58,.006,.014),'black')
-    for i in range(19): box(s,(-.36+i*.030,.05,.32),(.01,.008,.014),'gold')
+    for i in range(19): box(s,(-.36+i*.030,.05,.32),(.01,.008,.011),'gold')
     for z in (.20,.31,.42):
         box(s,(.38,.025,z),(.12,.05,.07),'charcoal')
-        box(s,(.436,.026,z),(.008,.035,.051),'vent')
+        box(s,(.440,.026,z),(.008,.035,.051),'vent')
     # VRM heatsinks and small voltage regulation components.
     for i in range(7):
         box(s,(-.425,.026,-.38+i*.052),(.056,.05,.036),'charcoal',.004)

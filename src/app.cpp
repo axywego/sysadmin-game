@@ -9,6 +9,7 @@
 #include "cabling.hpp"
 #include "servicebench.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 
 void addToast(const std::string& text, Color color) {
     gToasts.push_back({text, gTime, color});
@@ -114,7 +115,10 @@ void gameInputTick(float dt) {
     playerUpdate(std::min(0.05f, dt), inputOk, inputOk);
     Camera3D cam = playerCamera();
     Vector3 fwd = playerForward();
-    if (world && pcCarryActive()) {
+    if(world && serverMoveActive()){
+        gHover=gHoverDev=gPending=-1;serverMoveUpdate();
+        if(!gShotMode&&IsKeyPressed(KEY_G))serverMoveHandleG();
+    } else if (world && pcCarryActive()) {
         gHover=gHoverDev=gPending=-1; pcCarryUpdate();
         if (!gShotMode && IsKeyPressed(KEY_G)) pcCarryHandleG();
     } else if (world && placing) {
@@ -128,7 +132,7 @@ void gameInputTick(float dt) {
             if(!uiHelpOpen()){
                 if(IsKeyPressed(KEY_T) && workshopDeployHeldCase()){addToast("Корпус в руках. Наведите на сервисный стол и нажмите G.", NC_GREEN);return;}
                 if (parcelsInput()) return;
-                if (IsKeyPressed(KEY_G) && pcCarryHandleG()) return;
+                if(IsKeyPressed(KEY_G)&&(serverMoveHandleG()||pcCarryHandleG()))return;
                 if(cablingUpdate(cam,fwd,gHover,gPending)) return;
                 workshopUpdate();
             }

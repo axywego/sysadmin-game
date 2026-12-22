@@ -1,6 +1,7 @@
 #include "workshop.hpp"
 #include "parcels.hpp"
 #include "pc_carry.hpp"
+#include "server_move.hpp"
 #include "assets3d.hpp"
 #include "parcels.hpp"
 #include "cabling.hpp"
@@ -398,7 +399,7 @@ std::string placementProblem(Item t, Vector3 p, int rot, int parent, bool checkP
                 if (f.parent == parent && tableItem(f.type) && !(f.type==PC && pcCarryManaged(f.dev)) &&
                     intersects(b, footprint(f.type, f.pos, f.rotation), .035f))
                     return "На столе уже занято.";
-            if(pcCarryOccupied(b)) return "Место занято системным блоком.";
+            if(pcCarryOccupied(b)||serverMoveOccupied(b)) return "Место занято системным блоком или сервером.";
         } else {
             if (support.type != Rack || groundDistance(support.pos, p) > .02f || rot != support.rotation)
                 return "Выберите монтажное место в стойке.";
@@ -816,7 +817,7 @@ void drawTower(Vector3 p,int d,float yaw=0.f) {
 
 void workshopReset() {
     parcelsReset();
-    pcCarryReset(); cablingReset(); serviceReset();
+    pcCarryReset(); serverMoveReset(); cablingReset(); serviceReset();
     benchScreen = {PcServiceMonitor, benchOutlet0+1, -1, true};
     placing = false;
     placementRotation = 0;
@@ -855,7 +856,7 @@ void workshopReset() {
         displays[i].outlet = (int)machines.size() + i;
 }
 bool workshopBooted(int d) {
-    if (!valid(d))
+    if (!valid(d)||serverMoveIsHeld(d))
         return false;
     if (d >= (int)machines.size() || machines[d].devId != gDevs[d].id)
         return true;
@@ -1496,7 +1497,7 @@ void workshopWrite(std::ostream &out) {
     for (const auto &f : furniture)
         out << (f.type==PC && pcCarryManaged(f.dev)?"workshop_pc_entity ":"workshop_object ") << int(f.type) << ' ' << f.pos.x << ' ' << f.pos.z << ' ' << f.rotation
             << ' ' << f.parent << '\n';
-    pcCarryWrite(out);
+    pcCarryWrite(out);serverMoveWrite(out);
     out.precision(oldPrecision);
     for (int i = 0; i < Count; i++)
         out << "workshop_stock " << i << ' ' << stock[i] << '\n';
@@ -1602,7 +1603,8 @@ bool workshopRead(const std::string &line) {
            (d==-1 || (pc(d)&&videoAvailable(benchMonitorId,d))) && (on==0||on==1)){
             benchScreen.outlet=ac; benchScreen.pc=d;benchScreen.on=on&&ac>=0;
         }
-    } else if (key.rfind("workshop_carry",0)==0) return pcCarryRead(line);
+    } else if(key=="workshop_server_move")return serverMoveRead(line);
+    else if (key.rfind("workshop_carry",0)==0) return pcCarryRead(line);
     else if (key == "workshop_monitor") {
         int outlet, d, on;
         if (in >> index >> outlet >> d >> on && index >= 0 && index < (int)displays.size() && (outlet==-1||isOutlet(outlet)) && (d == -1 || pc(d)) && (on == 0 || on == 1)) {

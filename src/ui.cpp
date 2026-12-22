@@ -8,6 +8,8 @@
 #include "tickets.hpp"
 #include "settings.hpp"
 #include "workshop.hpp"
+#include "pc_carry.hpp"
+#include "plug_visibility.hpp"
 #include <filesystem>
 #include <sstream>
 
@@ -1557,6 +1559,28 @@ void DrawDevicePanel() {
 }  // namespace
 
 // ═══════════════════════════ HUD ═══════════════════════════
+namespace {
+constexpr float deviceFullRange=2.6f, deviceEndRange=4.0f;
+constexpr float portFullRange=1.4f, portEndRange=2.4f;
+constexpr float activePortFullRange=1.8f, activePortEndRange=2.8f;
+float worldLabelOpacity(Vector3 eye,Vector3 anchor,float nearRange,float farRange) {
+    const auto delta=vsub(anchor,eye);
+    const float d2=vdot(delta,delta);
+    if(d2>=farRange*farRange)return 0.f;
+    if(d2<=nearRange*nearRange)return 1.f;
+    const float t=(sqrtf(d2)-nearRange)/(farRange-nearRange);
+    return 1.f-t*t*(3.f-2.f*t); // continuous smoothstep at both ends
+}
+Vector3 worldDeviceLabelAnchor(const DeviceInfo& device) {
+    // Relocatable assemblies update this world point alongside their jack transforms.
+    return device.labelPos;
+}
+void fadePill(PillStyle& style,float opacity) {
+    auto scale=[&](Color& c){c.a=static_cast<unsigned char>(clampf(c.a*opacity,0.f,255.f)+.5f);};
+    scale(style.bg);scale(style.border);scale(style.text);
+}
+bool portFacesViewer(const Port& p,Vector3 eye){return vdot(vsub(eye,p.pos),p.normal)>.004f;}
+}
 void drawHud(const Camera3D& cam, Vector3 fwd) {
     const float W = (float)GetScreenWidth();
     const float H = (float)GetScreenHeight();
@@ -1564,64 +1588,49 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
     const bool panelOpen = uiPanelOpen();
     const bool laptopOpen = uiLaptopOpen();
 
-    // ── подписи устройств ──
-    for (int di = 0; di < (int)gDevs.size(); di++) {
-        const DeviceInfo& d = gDevs[di];
-        Vector3 rel = vsub(d.labelPos, cam.position);
-        if (vdot(rel, fwd) < 0.3f) continue;
-        Vector2 sp = GetWorldToScreen(d.labelPos, cam);
-        if (sp.x < -80 || sp.x > W + 80 || sp.y < -40 || sp.y > H + 40) continue;
-        int linked = 0;
-        for (int pi : d.ports) if (gPorts[pi].link >= 0) linked++;
-        std::string s = fmt("%s  %d/%d", d.label.c_str(), linked, (int)d.ports.size());
-        bool hd = (di == gHoverDev);
-        PillStyle st;
-        st.bg = hd ? Color{12, 40, 58, 232} : Color{10, 14, 22, 205};
-        st.border = hd ? Color{120, 235, 255, 255} : ColorAlpha(d.accent, 175);
-        st.text = {232, 240, 250, 255};
-        st.padX = 8; st.padY = 4; st.line = hd ? 1.8f : 1.2f;
-        DrawPillC(gFontBold, 15, s, sp.x, sp.y, st);
-    }
-
-    // ── подписи портов ──
-    if (!panelOpen && !sHelp) {
-        int hoverDev = (gHover >= 0) ? gPorts[gHover].dev : -1;
-        int pendDev  = (gPending >= 0) ? gPorts[gPending].dev : -1;
-        static std::vector<float> devDist;
-        devDist.assign(gDevs.size(), 1e9f);
-        for (int di = 0; di < (int)gDevs.size(); di++)
-            for (int pi : gDevs[di].ports)
-                { const auto delta = vsub(gPorts[pi].pos, cam.position); devDist[di] = std::min(devDist[di], vdot(delta, delta)); }
-        for (int i = 0; i < (int)gPorts.size(); i++) {
-            const Port& p = gPorts[i];
-            if (p.dev < 0 || p.parent >= 0) continue;
-            const DeviceInfo& dv = gDevs[p.dev];
-            bool show = (i == gHover || i == gPending);
-            if (p.dev == hoverDev) show = true;
-            if (gPending >= 0 && p.dev == pendDev && devDist[p.dev] < 3.4f * 3.4f) show = true;
-            if (gPending < 0 && devDist[p.dev] < 2.4f * 2.4f) show = true;
-            if (!show) continue;
-            Vector3 rel = vsub(p.pos, cam.position);
-            if (vdot(rel, fwd) < 0.2f) continue;
-            Vector2 sp = GetWorldToScreen(p.pos, cam);
-            if (sp.x < -60 || sp.x > W + 60 || sp.y < -30 || sp.y > H + 30) continue;
-
-            // у двухпортовых устройств раздвигаем подписи в стороны, чтобы не сливались
-            float shiftX = 0.0f;
-            if (dv.ports.size() == 2) shiftX = (dv.ports[0] == i) ? -19.0f : 19.0f;
-
+    // Range and projection reject distant/off-screen labels before geometry or string work.
+    if(!panelOpen&&!laptopOpen&&!sHelp) {
+        for(int di=0;di<(int)gDevs.size();++di){
+            const DeviceInfo& d=gDevs[di];
+            if(pcCarryIsHeld(di))continue;
+            const Vector3 anchor=worldDeviceLabelAnchor(d),rel=vsub(anchor,cam.position);
+            if(vdot(rel,fwd)<.3f)continue;
+            const float opacity=worldLabelOpacity(cam.position,anchor,deviceFullRange,deviceEndRange);
+            if(opacity<=.005f)continue;
+            const Vector2 sp=GetWorldToScreen(anchor,cam);
+            if(sp.x<-80||sp.x>W+80||sp.y<-40||sp.y>H+40)continue;
+            if(plugSightBlocked(cam.position,anchor,.10f))continue;
+            int linked=0,physical=0;
+            for(int pi:d.ports)if(pi>=0&&pi<(int)gPorts.size()&&gPorts[pi].dev==di&&gPorts[pi].parent<0){++physical;if(gPorts[pi].link>=0)++linked;}
+            const std::string label=fmt("%s  %d/%d",d.label.c_str(),linked,physical);
+            const bool hd=di==gHoverDev;
+            PillStyle st;st.bg=hd?Color{12,40,58,232}:Color{10,14,22,205};
+            st.border=hd?Color{120,235,255,255}:ColorAlpha(d.accent,175);
+            st.text={232,240,250,255};st.padX=8;st.padY=4;st.line=hd?1.8f:1.2f;
+            fadePill(st,opacity);DrawPillC(gFontBold,15,label,sp.x,sp.y,st);
+        }
+        // Each physical Ethernet jack has its own distance and front-face sight test.
+        for(int i=0;i<(int)gPorts.size();++i){
+            const Port& p=gPorts[i];
+            if(p.dev<0||p.dev>=(int)gDevs.size()||p.parent>=0||pcCarryIsHeld(p.dev))continue;
+            const bool active=i==gHover||i==gPending;
+            const Vector3 rel=vsub(p.pos,cam.position);
+            if(vdot(rel,fwd)<.20f)continue;
+            const float opacity=worldLabelOpacity(cam.position,p.pos,active?activePortFullRange:portFullRange,
+                                                  active?activePortEndRange:portEndRange);
+            if(opacity<=.005f||!portFacesViewer(p,cam.position))continue;
+            const Vector2 sp=GetWorldToScreen(p.pos,cam);
+            if(sp.x<-60||sp.x>W+60||sp.y<-30||sp.y>H+30)continue;
+            if(plugSightBlocked(cam.position,vadd(p.pos,vmul(p.normal,.025f)),.055f))continue;
+            const DeviceInfo& dv=gDevs[p.dev];
+            const float shiftX=dv.ports.size()==2?(dv.ports[0]==i?-19.f:19.f):0.f;
             PillStyle ps;
-            if (gPending == i) {
-                ps.bg = {64, 48, 8, 235}; ps.border = {255, 205, 80, 255}; ps.text = {255, 226, 144, 255};
-            } else if (gHover == i) {
-                ps.bg = {10, 44, 62, 235}; ps.border = {110, 230, 255, 255}; ps.text = {190, 244, 255, 255};
-            } else if (p.link >= 0) {
-                ps.bg = {10, 16, 24, 220}; ps.border = ColorAlpha(p.linkColor, 190); ps.text = {212, 224, 238, 255};
-            } else {
-                ps.bg = {10, 14, 22, 205}; ps.border = {70, 84, 104, 200}; ps.text = {162, 178, 198, 255};
-            }
-            ps.padX = 7; ps.padY = 3; ps.line = 1.2f;
-            DrawPillC(gFontMono, 13, p.name, sp.x + shiftX, sp.y - 32.0f, ps);
+            if(gPending==i){ps.bg={64,48,8,235};ps.border={255,205,80,255};ps.text={255,226,144,255};}
+            else if(gHover==i){ps.bg={10,44,62,235};ps.border={110,230,255,255};ps.text={190,244,255,255};}
+            else if(p.link>=0){ps.bg={10,16,24,220};ps.border=ColorAlpha(p.linkColor,190);ps.text={212,224,238,255};}
+            else{ps.bg={10,14,22,205};ps.border={70,84,104,200};ps.text={162,178,196,255};}
+            ps.padX=6;ps.padY=3;
+            fadePill(ps,opacity);DrawPillC(gFontMono,13,p.name,sp.x+shiftX,sp.y-32.f,ps);
         }
     }
 
@@ -1859,5 +1868,29 @@ int uiLogicTests() {
     }
     uiClosePanel(); gShotMode=oldShot;
     cliResetAll(); buildScene();
-    return errors;
+    return errors + worldLabelTests();
+}
+
+int worldLabelTests(){
+    int errs=0;
+    auto check=[&](bool ok,const char* text){std::printf("%s world labels: %s\n",ok?"PASS":"FAIL",text);if(!ok)++errs;};
+    Vector3 zero{};
+    check(worldLabelOpacity(zero,{2.6f,0,0},deviceFullRange,deviceEndRange)==1.f &&
+          worldLabelOpacity(zero,{4.f,0,0},deviceFullRange,deviceEndRange)==0.f,"device range cutoff/full near visibility");
+    const float a=worldLabelOpacity(zero,{2.8f,0,0},deviceFullRange,deviceEndRange),b=worldLabelOpacity(zero,{3.3f,0,0},deviceFullRange,deviceEndRange),c=worldLabelOpacity(zero,{3.8f,0,0},deviceFullRange,deviceEndRange);
+    check(a>b&&b>c&&a<1.f&&c>0.f&&fabsf(b-.5f)<.001f,"device distance fades monotonically without boundary jump");
+    check(worldLabelOpacity(zero,{2.4f,0,0},portFullRange,portEndRange)==0.f&&worldLabelOpacity(zero,{2.4f,0,0},activePortFullRange,activePortEndRange)>0.f,"near active connector retains extra local range only");
+    check(worldLabelOpacity(zero,{0,0,9},deviceFullRange,deviceEndRange)==0.f&&worldLabelOpacity(zero,{0,5,0},deviceFullRange,deviceEndRange)==0.f,"remote labels omitted in three dimensions");
+    DeviceInfo server;server.kind="server";server.body={0,1.3f,0};server.labelPos={.42f,1.685f,0};
+    check(vlen(vsub(worldDeviceLabelAnchor(server),server.labelPos))<.001f&&vlen(vsub(worldDeviceLabelAnchor(server),server.body))<.65f,
+          "server label uses the live upper patch assembly mount, not a hardcoded full-rack height");
+    Port p;p.pos={0,1,0};p.normal={0,0,1};check(portFacesViewer(p,{0,1,1})&&!portFacesViewer(p,{0,1,-1}),"rear-facing Ethernet label hidden behind its port plane");
+    const int pcPort=findPort("pc1","eth0");
+    if(pcPort>=0){const Port& physical=gPorts[pcPort];const auto contact=vadd(physical.pos,vmul(physical.normal,.025f));
+        const auto front=vadd(contact,vmul(physical.normal,.8f)),back=vsub(contact,vmul(physical.normal,.8f));
+        check(!plugSightBlocked(front,contact,.055f)&&plugSightBlocked(back,contact,.055f),"actual PC case hides rear-view port label but permits its front face");
+    }else check(false,"initial physical PC connector exists");
+    PillStyle st;st.bg={10,20,30,200};st.border={80,90,100,150};st.text={200,210,220,250};fadePill(st,.5f);
+    check(st.bg.a==100&&st.border.a==75&&st.text.a==125,"all label layers fade together without bright border artifacts");
+    return errs;
 }

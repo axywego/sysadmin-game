@@ -14,6 +14,14 @@ namespace {
 namespace fs=std::filesystem;
 struct Art { Model model{}; Vector3 center{}, extent{}; int triangles=0; bool ready=false; };
 std::map<std::string,Art,std::less<>> catalog;
+constexpr const char* requiredAssets[]={
+        "bench_lid_flat", "bench_lid_upright", "bench_open", "box", "cable_coil", "chair", "cooler",
+        "cpu", "desk", "door", "heater", "keyboard", "lab_floor", "laptop",
+        "light", "monitor", "motherboard", "mouse", "nic", "pc_case", "pc_lid",
+        "pc_open", "plant", "plug", "plug_ac", "plug_atx", "plug_atx_top", "plug_eps",
+        "plug_eps_top", "plug_eth", "plug_fan", "plug_fan_top", "plug_hdmi", "plug_iec", "plug_sata_data",
+        "plug_sata_data_top", "plug_sata_power", "plug_sata_power_top", "printer", "psu", "rack", "ram",
+        "receptacle_iec", "receptacle_hdmi", "router", "runner", "server", "socket", "socket_atx", "socket_atx_top", "socket_eps", "socket_eps_top", "socket_fan", "socket_fan_top", "socket_sata_data", "socket_sata_data_top", "socket_sata_power", "socket_sata_power_top", "ssd", "switch", "whiteboard", "window_courtyard"};
 Shader lighting{}; Texture2D atlas{}; bool initialized=false;
 fs::path base;
 std::string assetPath(const std::string& file){return (base/file).u8string();}
@@ -55,6 +63,30 @@ bool drawAsset3D(const char* key,Vector3 c,Vector3 size,float yaw,Color tint){
     shift=Vector3RotateByAxisAngle(shift,{0,1,0},yaw*DEG2RAD);
     DrawModelEx(a->model,Vector3Subtract(c,shift),{0,1,0},yaw,s,tint);return true;
 }
+AssetPreloadProgress preloadAssets3D(const std::function<bool(const AssetPreloadProgress&)>& callback){
+    AssetPreloadProgress p;
+    std::vector<std::string> names;
+    names.reserve(std::size(requiredAssets)+16);
+    for(const char* key:requiredAssets)names.emplace_back(key);
+    // Installed extensions are preloaded too; known required assets remain in
+    // the manifest even if their files are missing, so progress reports failures truthfully.
+    const auto directory=fs::u8path(GetApplicationDirectory())/"assets"/"models";
+    std::error_code ec;
+    for(fs::directory_iterator it(directory,ec),end;!ec&&it!=end;it.increment(ec))
+        if(it->path().extension()==".obj")names.push_back(it->path().stem().u8string());
+    std::sort(names.begin(),names.end());
+    names.erase(std::unique(names.begin(),names.end()),names.end());
+    p.total=(int)names.size();p.item="materials / shaders";
+    if(callback&&!callback(p)){p.cancelled=true;return p;}
+    const bool ready=init();
+    for(const auto& name:names){
+        p.item=name;
+        if(ready&&resolve(name.c_str()))++p.loaded;else ++p.failed;
+        ++p.completed;
+        if(callback&&!callback(p)){p.cancelled=true;return p;}
+    }
+    return p;
+}
 float asset3DSurfaceRay(const char* key,Vector3 c,Vector3 size,float yaw,Ray ray){
     Art* a=resolve(key); if(!a)return -1.f;
     Vector3 scale=Vector3Divide(size,a->extent),shift=Vector3RotateByAxisAngle(Vector3Multiply(a->center,scale),{0,1,0},yaw*DEG2RAD);
@@ -83,26 +115,24 @@ void unloadAssets3D(){
 }
 void artContactShadow(Vector3 c,float rx,float rz,float opacity){
     // Soft layered contact patch, flat on its support; never darkens a model's material.
+    // Even the transparent outer pixels of this gradient used to write depth,
+    // erasing cables and other low-profile objects rendered after the shadow.
+    // Keep occlusion by opaque geometry, but never let a shadow become geometry.
+    rlDrawRenderBatchActive();rlDisableDepthMask();
     constexpr int n=16;rlCheckRenderBatchLimit(3*n);rlSetTexture(0);rlBegin(RL_TRIANGLES);
     for(int j=0;j<n;++j){float a=-2*PI*j/n,b=-2*PI*(j+1)/n;
         rlColor4ub(21,27,29,(unsigned char)(255*opacity));rlVertex3f(c.x,c.y,c.z);
         rlColor4ub(21,27,29,0);rlVertex3f(c.x+rx*cosf(a),c.y,c.z+rz*sinf(a));rlVertex3f(c.x+rx*cosf(b),c.y,c.z+rz*sinf(b));
-    }rlEnd();
+    }rlEnd();rlDrawRenderBatchActive();rlEnableDepthMask();
 }
+int runSurfaceDepthQA();
 int runArtAcceptance(const char* galleryPath) {
     SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN|FLAG_WINDOW_ALWAYS_RUN|FLAG_MSAA_4X_HINT);
     InitWindow(1200,722,"SysAdmin - asset acceptance");if(!IsWindowReady())return 2;
     bool ok=init()&&lighting.id!=0&&lighting.id!=rlGetShaderIdDefault();
-    const char* required[]={
-        "bench_lid_flat", "bench_lid_upright", "bench_open", "box", "cable_coil", "chair", "cooler",
-        "cpu", "desk", "door", "heater", "keyboard", "lab_floor", "laptop",
-        "light", "monitor", "motherboard", "mouse", "nic", "pc_case", "pc_lid",
-        "pc_open", "plant", "plug", "plug_ac", "plug_atx", "plug_atx_top", "plug_eps",
-        "plug_eps_top", "plug_eth", "plug_fan", "plug_fan_top", "plug_hdmi", "plug_iec", "plug_sata_data",
-        "plug_sata_data_top", "plug_sata_power", "plug_sata_power_top", "printer", "psu", "rack", "ram",
-        "receptacle_iec", "receptacle_hdmi", "router", "runner", "server", "socket", "socket_atx", "socket_atx_top", "socket_eps", "socket_eps_top", "socket_fan", "socket_fan_top", "socket_sata_data", "socket_sata_data_top", "socket_sata_power", "socket_sata_power_top", "ssd", "switch", "whiteboard"};
+
     int loaded=0;size_t triangles=0;
-    for(auto key:required){auto* a=resolve(key);bool valid=a&&a->model.meshCount>0&&a->triangles>=8;
+    for(auto key:requiredAssets){auto* a=resolve(key);bool valid=a&&a->model.meshCount>0&&a->triangles>=8;
         if(a)for(int j=0;j<a->model.meshCount;++j){const auto& m=a->model.meshes[j];valid&=m.vertices&&m.normals&&m.texcoords&&m.vboId;}
         if(!valid){std::printf("ART FAIL: %s\n",key);ok=false;}else ++loaded;
     }
@@ -147,6 +177,7 @@ int runArtAcceptance(const char* galleryPath) {
         EndTextureMode();Image im=LoadImageFromTexture(page.texture);ImageFlipVertical(&im);ok&=ExportImage(im,galleryPath);UnloadImage(im);UnloadRenderTexture(page);
     }
     ok &= runCableContactQA()==0;
+    ok &= runSurfaceDepthQA()==0;
     std::printf("ART catalog=%zu mandatory=%d gallery_renders=%zu source_triangles=%zu status=%s\n",catalog.size(),loaded,tiles.size(),triangles,ok?"PASS":"FAIL");
     for(auto t:tiles)UnloadRenderTexture(t);unloadAssets3D();CloseWindow();return ok?0:1;
 }
