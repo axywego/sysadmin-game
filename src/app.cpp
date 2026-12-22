@@ -91,23 +91,27 @@ void updateInteraction() {
 
 // Route a single input frame to exactly one context, shared by live play and scripted UI tests.
 void gameInputTick(float dt) {
-    const bool panel = uiPanelOpen(), laptop = uiLaptopOpen();
+    const bool panel = uiPanelOpen(), laptop = uiLaptopOpen(), placing = workshopPlacementActive();
     bool consumed = false;
     if (!gShotMode) {
         if (settingsIsOpen()) { settingsUpdate(); consumed = true; }
         else if (workshopIsOpen()) { workshopUpdate(); consumed = true; }
         else if (panel) { uiUpdatePanel(); consumed = true; }
         else if (laptop) { uiUpdateLaptop(); consumed = true; }
-        else if (uiHelpOpen() && IsKeyPressed(KEY_ESCAPE)) { uiCloseHelp(); consumed = true; }
-        else if (!uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
-        else if (!uiHelpOpen() && IsKeyPressed(KEY_F2)) { settingsOpenKnowledge(); consumed = true; }
+        else if (!placing && uiHelpOpen() && IsKeyPressed(KEY_ESCAPE)) { uiCloseHelp(); consumed = true; }
+        else if (!placing && !uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
+        else if (!placing && !uiHelpOpen() && IsKeyPressed(KEY_F2)) { settingsOpenKnowledge(); consumed = true; }
     }
     bool world = !consumed && !panel && !laptop && !settingsIsOpen() && !workshopIsOpen();
     const bool inputOk = world && !gShotMode && !uiHelpOpen();
     playerUpdate(std::min(0.05f, dt), inputOk, inputOk);
     Camera3D cam = playerCamera();
     Vector3 fwd = playerForward();
-    if (world) {
+    if (world && placing) {
+        // Walking and looking still work, but the placement confirm cannot operate Ethernet or open a panel.
+        gHover = gHoverDev = gPending = -1;
+        if (!gShotMode) workshopPlacementUpdate();
+    } else if (world) {
         gHover = uiHelpOpen() ? -1 : pickHover(cam, fwd);
         gHoverDev = uiHelpOpen() ? -1 : pickHoverDevice(cam, fwd, gHover);
         if (!gShotMode) {

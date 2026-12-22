@@ -8,4 +8,7 @@ void buildScene();                               // сбросить топол�
 void resolveCollisions(float& x, float& z);      // упереть игрока в стены и мебель
 void drawWorld(float time, int hover, int pending);  // вся 3D-сцена
 
+// Static room bounds, fixed furniture and wall-service clearances.
+bool worldPlacementFree(float x0, float z0, float x1, float z1);
+
 void worldDrawCable(Vector3 a, Vector3 b, Color color);

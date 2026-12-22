@@ -2,6 +2,7 @@
 // Формат построчный, с ключевыми словами; загрузка накладывается на сцену по умолчанию.
 #include "config.hpp"
 #include "world.hpp"
+#include "player.hpp"
 #include "workshop.hpp"
 #include <fstream>
 #include <filesystem>
@@ -30,7 +31,7 @@ bool configSave(const std::string& path, std::string* err) {
     std::string tmp = path + ".tmp";
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) { if (err) *err = "не удалось открыть файл на запись"; return false; }
-    f << "# sao-config 5 — конфигурация офиса SysAdmin\n";
+    f << "# sao-config 6 — конфигурация офиса SysAdmin\n";
     workshopWrite(f); // materialize dynamic devices before applying their network records
     f << "# устройства\n";
     for (const DeviceInfo& d : gDevs) f << "hostname " << d.id << " " << d.hostname << "\n";
@@ -246,6 +247,8 @@ bool configLoad(const std::string& path, std::string* err) {
             else if (err) *err = "кабель ссылается на неизвестный порт: " + da + ":" + pa + " — " + db + ":" + pb;
         }
     }
+    // A layout loaded from the terminal can place a desk exactly where the player is standing.
+    resolveCollisions(gPlayer.feet.x, gPlayer.feet.z);
     dhcpRefreshAll();
     return true;
 }

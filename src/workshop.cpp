@@ -5,6 +5,9 @@
 #include "app.hpp"
 #include "config.hpp"
 #include "world.hpp"
+#include "settings.hpp"
+#include <rlgl.h>
+#include <iomanip>
 #include <array>
 #include <functional>
 #include <sstream>
@@ -67,8 +70,21 @@ struct Display {
 struct Furniture {
     Item type;
     Vector3 pos;
-    int dev = -1;
+    int dev = -1;     // network device or display index according to type
+    int rotation = 0; // quarter-turns clockwise around vertical axis
+    int parent = -1;  // index of supporting desk/rack
 };
+struct PlacementPreview {
+    Vector3 pos{};
+    int rotation = 0, parent = -1;
+    bool hasTarget = false, valid = false;
+    std::string reason;
+};
+bool placing = false;
+int placementRotation = 0;
+Item placementItem = Desk;
+PlacementPreview preview;
+std::string placementFeedback;
 struct Row {
     std::string label;
     std::string status;
@@ -265,81 +281,290 @@ void collect() {
     say("Предметы перемещены в инвентарь.");
 }
 Vector3 location(int slot) { return slots[slot]; }
+Vector3 rotateQuarter(Vector3 v, int r) {
+    switch ((r % 4 + 4) % 4) {
+    case 1:
+        return {v.z, v.y, -v.x};
+    case 2:
+        return {-v.x, v.y, -v.z};
+    case 3:
+        return {-v.z, v.y, v.x};
+    default:
+        return v;
+    }
+}
+Vector3 localToWorld(Vector3 center, int rot, Vector3 offset) {
+    return vadd(center, rotateQuarter(offset, rot));
+}
+bool baseItem(Item t) { return t == Desk || t == Rack; }
+bool tableItem(Item t) { return t == PC || t == Monitor; }
+Vector3 itemSize(Item t) {
+    switch (t) {
+    case Desk:
+        return {2.1f, .79f, 1.15f};
+    case Rack:
+        return {1.05f, 2.f, .76f};
+    case PC:
+        return {.27f, .52f, .49f};
+    case Monitor:
+        return {.76f, .76f, .22f};
+    case Switch:
+        return {1.f, .17f, .27f};
+    case Router:
+        return {.74f, .17f, .27f};
+    default:
+        return {};
+    }
+}
+float itemY(Item t) {
+    switch (t) {
+    case PC:
+        return 1.075f;
+    case Monitor:
+        return 1.28f;
+    case Switch:
+        return 1.4f;
+    case Router:
+        return 1.75f;
+    default:
+        return 0;
+    }
+}
+AABB2 footprint(Item t, Vector3 p, int rot) {
+    Vector3 size = itemSize(t);
+    if (rot % 2)
+        std::swap(size.x, size.z);
+    return {p.x - size.x * .5f, p.z - size.z * .5f, p.x + size.x * .5f, p.z + size.z * .5f};
+}
+bool intersects(AABB2 a, AABB2 b, float gap = 0) {
+    return a.x0 < b.x1 + gap && a.x1 > b.x0 - gap && a.z0 < b.z1 + gap && a.z1 > b.z0 - gap;
+}
+bool inside(AABB2 child, AABB2 support, float gap) {
+    return child.x0 >= support.x0 + gap && child.x1 <= support.x1 - gap && child.z0 >= support.z0 + gap &&
+           child.z1 <= support.z1 - gap;
+}
+AABB2 deliveryBounds() { return footprint(Desk, deliveryPos, 0); }
 int occupant(int slot, Item t) {
-    for (int i = 0; i < (int)furniture.size(); ++i) {
-        auto &f = furniture[i];
-        if (f.type == t && fabsf(f.pos.x - slots[slot].x) < 0.8f && fabsf(f.pos.z - slots[slot].z) < 0.8f)
+    if (slot < 0 || slot >= slotCount)
+        return -1;
+    for (int i = 0; i < (int)furniture.size(); i++) {
+        const auto &f = furniture[i];
+        if (f.type != t)
+            continue;
+        Vector3 p = f.parent >= 0 ? furniture[f.parent].pos : f.pos;
+        if (groundDistance(p, slots[slot]) < .15f)
             return i;
     }
     return -1;
+}
+std::string placementProblem(Item t, Vector3 p, int rot, int parent, bool checkPlayer) {
+    if (t < PC || t >= Count || !std::isfinite(p.x) || !std::isfinite(p.z) || rot < 0 || rot > 3)
+        return "Некорректная позиция.";
+    if ((int)furniture.size() >= 160)
+        return "Достигнут лимит 160 объектов.";
+    if (!stock[t])
+        return "Нет предмета в инвентаре.";
+    const AABB2 b = footprint(t, p, rot);
+    if (baseItem(t)) {
+        if (parent != -1)
+            return "Мебель ставится на пол.";
+        if (!worldPlacementFree(b.x0 - .04f, b.z0 - .04f, b.x1 + .04f, b.z1 + .04f))
+            return "Стена или стационарное оборудование мешают.";
+        if (intersects(b, deliveryBounds(), .08f))
+            return "Не перекрывайте стол доставки.";
+        for (const auto &f : furniture)
+            if (baseItem(f.type) && intersects(b, footprint(f.type, f.pos, f.rotation), .08f))
+                return "Место занято мебелью.";
+        if (checkPlayer) {
+            AABB2 player{gPlayer.feet.x - PLR_R, gPlayer.feet.z - PLR_R, gPlayer.feet.x + PLR_R,
+                         gPlayer.feet.z + PLR_R};
+            if (intersects(b, player, .02f))
+                return "Отойдите от места установки.";
+        }
+    } else {
+        if (parent < 0 || parent >= (int)furniture.size())
+            return "Наведитесь на подходящий стол или стойку.";
+        const auto &support = furniture[parent];
+        if (tableItem(t)) {
+            if (support.type != Desk)
+                return "Системный блок и экран ставятся на стол.";
+            if (!inside(b, footprint(Desk, support.pos, support.rotation), .025f))
+                return "Предмет не помещается на столе.";
+            for (const auto &f : furniture)
+                if (f.parent == parent && tableItem(f.type) &&
+                    intersects(b, footprint(f.type, f.pos, f.rotation), .035f))
+                    return "На столе уже занято.";
+        } else {
+            if (support.type != Rack || groundDistance(support.pos, p) > .02f || rot != support.rotation)
+                return "Выберите монтажное место в стойке.";
+            for (const auto &f : furniture)
+                if (f.parent == parent && f.type == t)
+                    return "Монтажный слот уже занят.";
+        }
+    }
+    return {};
+}
+void addBaseOutlets(const Furniture &f) {
+    float z = f.type == Desk ? -.53f : -.36f;
+    float span = f.type == Desk ? .73f : .39f;
+    for (int i = 0; i < 4; i++)
+        outlets.push_back(localToWorld(f.pos, f.rotation, {-span + i * span * 2 / 3, .07f, z}));
+}
+bool placeObject(Item t, Vector3 p, int rot, int parent, bool checkPlayer = true) {
+    std::string error = placementProblem(t, p, rot, parent, checkPlayer);
+    if (!error.empty()) {
+        say(error);
+        return false;
+    }
+    p.y = itemY(t);
+    int dev = -1;
+    if (t == PC || t == Switch || t == Router) {
+        std::string ident = (t == PC ? "pc" : t == Switch ? "sw" : "r") + std::to_string(gDevs.size() + 1);
+        std::string label = (t == PC ? "PC-" : t == Switch ? "SW-" : "R-") + std::to_string(gDevs.size() + 1);
+        Vector3 body = t == PC ? p : localToWorld(p, rot, {0, 0, .4f});
+        dev = addDevice(ident.c_str(), label.c_str(),
+                        t == PC       ? "pc"
+                        : t == Switch ? "switch"
+                                      : "router",
+                        vadd(body, {0, .5f, 0}), {110, 200, 245, 255});
+        gDevs[dev].body = body;
+        machines.resize(gDevs.size());
+        machines[dev].devId = ident;
+        const Vector3 normal = rotateQuarter({0, 0, 1}, rot);
+        if (t == PC) {
+            machines[dev].parts.fill(false);
+            addPort(ident.c_str(), "eth0", localToWorld(p, rot, {0, -.12f, .25f}), normal);
+        } else if (t == Switch) {
+            for (int i = 0; i < 8; i++)
+                addPort(ident.c_str(), fmt("p%d", i + 1).c_str(),
+                        localToWorld(p, rot, {-.3325f + .095f * i, 0, .55f}), normal);
+        } else {
+            const char *ports[] = {"wan", "lan1", "lan2", "lan3"};
+            for (int i = 0; i < 4; i++)
+                addPort(ident.c_str(), ports[i], localToWorld(p, rot, {-.21f + .14f * i, 0, .55f}), normal);
+        }
+    } else if (t == Monitor) {
+        dev = (int)displays.size();
+        displays.push_back({p, -1, -1, false});
+    }
+    furniture.push_back({t, p, dev, rot, parent});
+    if (baseItem(t))
+        addBaseOutlets(furniture.back());
+    stock[t]--;
+    say("Предмет размещён. Новые устройства нужно подключить.");
+    refresh();
+    return true;
 }
 bool placeItem(Item t, int s) {
     if (s < 0 || s >= slotCount || t < PC || t >= Count || !stock[t]) {
         say("Нет выбранного предмета в инвентаре.");
         return false;
     }
-    Vector3 p = location(s);
-    int dev = -1;
     if (occupant(s, t) >= 0) {
         say("Место для этого предмета занято.");
         return false;
     }
-    if (t == Desk || t == Rack) {
-        if (occupant(s, Desk) >= 0 || occupant(s, Rack) >= 0 ||
-            !workshopPlacementFree(p.x - 1.0f, p.z - .6f, p.x + 1.0f, p.z + .6f)) {
-            say("Место занято другим объектом.");
+    Vector3 p = location(s);
+    int parent = -1, rot = 0;
+    if (!baseItem(t)) {
+        parent = occupant(s, tableItem(t) ? Desk : Rack);
+        if (parent < 0) {
+            say(tableItem(t) ? "Сначала установите стол в эту ячейку."
+                             : "Сначала установите стойку в эту ячейку.");
             return false;
         }
-    } else if (t == PC || t == Monitor) {
-        if (occupant(s, Desk) < 0) {
-            say("Сначала установите стол в эту ячейку.");
+        auto &support = furniture[parent];
+        p = support.pos;
+        rot = support.rotation;
+        if (tableItem(t))
+            p = localToWorld(p, rot, {t == PC ? .58f : -.44f, 0, 0});
+    }
+    return placeObject(t, p, rot, parent);
+}
+void beginPlacement() {
+    if (chosenItem < PC || chosenItem >= Count || !stock[chosenItem]) {
+        say("Сначала закажите и заберите выбранный предмет.");
+        return;
+    }
+    placementItem = (Item)chosenItem;
+    placementRotation = 0;
+    placing = true;
+    preview = {};
+    placementFeedback.clear();
+    mode = 0;
+    DisableCursor();
+    playerSuppressLook(.15);
+}
+void finishPlacement() {
+    placing = false;
+    preview = {};
+    placementFeedback.clear();
+    playerSuppressLook(.12);
+}
+PlacementPreview fromAim() {
+    PlacementPreview out;
+    out.rotation = placementRotation;
+    const Camera3D cam = playerCamera();
+    const Vector3 fwd = playerForward();
+    const Item t = placementItem;
+    auto onPlane = [&](float y, Vector3 &p) {
+        if (fabsf(fwd.y) < .001f)
             return false;
+        float hit = (y - cam.position.y) / fwd.y;
+        if (hit <= 0 || hit > 7.f)
+            return false;
+        p = vadd(cam.position, vmul(fwd, hit));
+        p.y = y;
+        return true;
+    };
+    if (baseItem(t)) {
+        out.hasTarget = onPlane(0, out.pos);
+        if (!out.hasTarget)
+            out.reason = "Наведите прицел на пол.";
+    } else if (tableItem(t)) {
+        Vector3 p;
+        if (onPlane(.79f, p)) {
+            for (int i = 0; i < (int)furniture.size(); i++)
+                if (furniture[i].type == Desk) {
+                    AABB2 b = footprint(Desk, furniture[i].pos, furniture[i].rotation);
+                    if (p.x >= b.x0 && p.x <= b.x1 && p.z >= b.z0 && p.z <= b.z1) {
+                        out.pos = p;
+                        out.parent = i;
+                        out.hasTarget = true;
+                        break;
+                    }
+                }
         }
-        p.x += (t == PC ? .58f : -.44f);
-        p.y = t == PC ? 1.06f : 1.26f;
+        if (!out.hasTarget)
+            out.reason = "Наведите прицел на поверхность нового стола.";
     } else {
-        if (occupant(s, Rack) < 0) {
-            say("Сначала установите стойку в эту ячейку.");
-            return false;
-        }
-        p.y = t == Switch ? 1.4f : 1.75f;
+        float closest = 8.f;
+        Ray ray{cam.position, fwd};
+        for (int i = 0; i < (int)furniture.size(); i++)
+            if (furniture[i].type == Rack) {
+                auto &f = furniture[i];
+                AABB2 b = footprint(Rack, f.pos, f.rotation);
+                RayCollision hit = GetRayCollisionBox(ray, {{b.x0, 0, b.z0}, {b.x1, 2.f, b.z1}});
+                if (hit.hit && hit.distance < closest) {
+                    closest = hit.distance;
+                    out.parent = i;
+                    out.pos = f.pos;
+                    out.rotation = f.rotation;
+                    out.hasTarget = true;
+                }
+            }
+        if (!out.hasTarget)
+            out.reason = "Наведите прицел на новую стойку.";
     }
-    if ((t == Desk || t == Rack) && fabsf(gPlayer.feet.x - p.x) < 1.4f &&
-        fabsf(gPlayer.feet.z - p.z) < 1.0f) {
-        say("Отойдите от места установки.");
-        return false;
+    if (out.hasTarget) {
+        out.pos.y = itemY(t);
+        if (!nearPosition(out.pos, placementReach))
+            out.reason = "Подойдите ближе к месту установки.";
+        else
+            out.reason = placementProblem(t, out.pos, out.rotation, out.parent, true);
+        out.valid = out.reason.empty();
     }
-    if (t == PC || t == Switch || t == Router) {
-        std::string ident = (t == PC ? "pc" : t == Switch ? "sw" : "r") + std::to_string(gDevs.size() + 1);
-        std::string label = (t == PC ? "PC-" : t == Switch ? "SW-" : "R-") + std::to_string(gDevs.size() + 1);
-        dev = addDevice(ident.c_str(), label.c_str(),
-                        t == PC       ? "pc"
-                        : t == Switch ? "switch"
-                                      : "router",
-                        vadd(p, {0, .5f, 0}), {110, 200, 245, 255});
-        gDevs[dev].body = t == PC ? p : vadd(p, {0, 0, .4f});
-        machines.resize(gDevs.size());
-        machines[dev].devId = ident;
-        if (t == PC) {
-            machines[dev].parts.fill(false);
-            addPort(ident.c_str(), "eth0", vadd(p, {0, -.12f, .25f}), {0, 0, 1});
-        } else if (t == Switch) {
-            for (int i = 0; i < 8; i++)
-                addPort(ident.c_str(), fmt("p%d", i + 1).c_str(), vadd(p, {-.3325f + .095f * i, 0, .55f}),
-                        {0, 0, 1});
-        } else {
-            const char *ports[] = {"wan", "lan1", "lan2", "lan3"};
-            for (int i = 0; i < 4; i++)
-                addPort(ident.c_str(), ports[i], vadd(p, {-.21f + .14f * i, 0, .55f}), {0, 0, 1});
-        }
-    }
-    if (t == Monitor)
-        displays.push_back({p, -1, -1, false});
-    furniture.push_back({t, p, dev});
-    stock[t]--;
-    say("Предмет размещён. Новые устройства нужно подключить.");
-    refresh();
-    return true;
+    return out;
 }
 void addRow(std::string label, std::string status, std::function<void()> action = {}, bool enabled = true) {
     rows.push_back({std::move(label), std::move(status), std::move(action), enabled});
@@ -474,7 +699,9 @@ void buildRows() {
         const auto p = location(chosenSlot);
         addRow("Выбрать место установки", fmt("Ячейка %d / X %.0f Z %.1f", chosenSlot + 1, p.x, p.z),
                [] { chosenSlot = (chosenSlot + 1) % slotCount; });
-        addRow("Установить предмет", names[chosenItem], [=] { tryPlace((Item)chosenItem, chosenSlot); });
+        addRow("Установить в ячейку (пресет)", names[chosenItem],
+               [=] { tryPlace((Item)chosenItem, chosenSlot); });
+        addRow("Свободное размещение", "Прицел на пол / стол / стойку", [] { beginPlacement(); });
         addRow("Инвентарь компонентов", "Детали устанавливаются во вкладке H", {}, false);
         for (int i = 0; i < Count; i++)
             if (stock[i])
@@ -655,6 +882,10 @@ void drawTower(Vector3 p, int d) {
 } // namespace
 
 void workshopReset() {
+    placing = false;
+    placementRotation = 0;
+    preview = {};
+    placementFeedback.clear();
     mode = 0;
     selected = scroll = current = chosenMonitor = chosenSlot = 0;
     outletChoice = monitorOutletChoice = monitorPc = -1;
@@ -724,6 +955,60 @@ Color workshopMonitorLight(int i) {
     return workshopDisplayOnline(i) ? NC_GREEN : NC_AMBER;
 }
 bool workshopIsOpen() { return mode != 0; }
+bool workshopPlacementActive() { return placing; }
+void workshopPlacementUpdate() {
+    if (!placing)
+        return;
+    if (IsKeyPressed(KEY_R)) {
+        placementRotation = (placementRotation + 1) % 4;
+        placementFeedback.clear();
+        preview = fromAim();
+        return;
+    }
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(settingsKey(GameAction::Cancel)) ||
+        IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        finishPlacement();
+        addToast("Размещение отменено.", NC_DIM);
+        return;
+    }
+    preview = fromAim();
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(settingsKey(GameAction::Use)) ||
+        IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (!preview.valid) {
+            placementFeedback = preview.reason;
+            return;
+        }
+        if (placeObject(placementItem, preview.pos, preview.rotation, preview.parent)) {
+            finishPlacement();
+            addToast("Предмет размещён.", NC_GREEN);
+        } else
+            placementFeedback = note;
+    }
+}
+void workshopPlacementHud() {
+    if (!placing)
+        return;
+    float w = (float)GetScreenWidth(), h = (float)GetScreenHeight();
+    Color state = preview.valid ? NC_GREEN : NC_RED;
+    DrawLine((int)(w / 2 - 9), (int)(h / 2), (int)(w / 2 - 3), (int)(h / 2), state);
+    DrawLine((int)(w / 2 + 3), (int)(h / 2), (int)(w / 2 + 9), (int)(h / 2), state);
+    DrawLine((int)(w / 2), (int)(h / 2 - 9), (int)(w / 2), (int)(h / 2 - 3), state);
+    DrawLine((int)(w / 2), (int)(h / 2 + 3), (int)(w / 2), (int)(h / 2 + 9), state);
+    const float panelW = std::min(w - 32.f, 760.f), x = (w - panelW) * .5f, y = h - 160;
+    DrawRectangleRec({x, y, panelW, 112}, {9, 17, 28, 234});
+    DrawRectangleLinesEx({x, y, panelW, 112}, 1.5f, state);
+    DrawStr(gFontBold, 21, std::string("Размещение: ") + names[placementItem], x + 16, y + 11, NC_WHITE);
+    std::string info =
+        preview.valid ? fmt("Готово: X %.2f / Z %.2f / поворот %d град.", preview.pos.x, preview.pos.z,
+                            preview.rotation * 90)
+                      : (preview.reason.empty() ? "Наведите прицел на место установки." : preview.reason);
+    DrawStr(gFontReg, 17, info, x + 16, y + 42, state);
+    DrawStr(gFontReg, 15,
+            "R — поворот   " + settingsKeyName(GameAction::Use) +
+                " / ЛКМ / Enter — установить   Esc / ПКМ — отменить",
+            x + 16, y + 76, NC_DIM);
+}
+
 void workshopOpenView(const std::string &view) {
     int m = view == "shop" ? 1 : view == "delivery" ? 2 : view == "hardware" ? 3 : 0;
     if (m && mode != m)
@@ -973,7 +1258,9 @@ void workshopDrawWorld() {
         auto &m = machines[i];
         if (m.outlet >= 0 && valid(i))
             drawWire(vadd(gDevs[i].body, {0, -.08f, -.08f}), outlets[m.outlet], {36, 28, 26, 255});
-        if (pc(i) && m.panel && visible(gDevs[i].body, .7f)) {
+        if (pc(i) && m.panel && visible(gDevs[i].body, .7f) &&
+            std::none_of(furniture.begin(), furniture.end(),
+                         [i](const Furniture &f) { return f.type == PC && f.dev == i; })) {
             Vector3 p = gDevs[i].body;
             DrawCube(vadd(p, {.16f, 0, 0}), .02f, .45f, .40f, {12, 30, 35, 255});
             for (int j = 0; j < partCount; j++)
@@ -988,37 +1275,100 @@ void workshopDrawWorld() {
             drawWire(vadd(m.pos, {0, -.2f, 0}), outlets[m.outlet], {40, 32, 28, 255});
         if (pc(m.pc))
             drawWire(vadd(m.pos, {.1f, -.12f, 0}), gDevs[m.pc].body, {74, 84, 108, 255});
-        if (i >= 2 && visible(m.pos, .7f))
-            drawMonitor(m.pos, workshopDisplayOnline(i), workshopDisplayBooted(i), workshopMonitorLight(i));
     }
-    for (auto &f : furniture) {
+    for (const auto &f : furniture) {
         if (!visible(f.pos, 2.4f))
             continue;
+        rlPushMatrix();
+        rlTranslatef(f.pos.x, f.pos.y, f.pos.z);
+        rlRotatef(f.rotation * 90.f, 0, 1, 0);
         if (f.type == Desk)
-            drawDesk(f.pos);
+            drawDesk({0, 0, 0});
         else if (f.type == Rack) {
-            DrawCube({f.pos.x, 1, f.pos.z}, 1.05f, 2.f, .76f, metal);
-            DrawCube({f.pos.x, 1, f.pos.z + .39f}, .89f, 1.8f, .04f, {17, 23, 31, 255});
+            DrawCube({0, 1, 0}, 1.05f, 2.f, .76f, metal);
+            DrawCube({0, 1, .39f}, .89f, 1.8f, .04f, {17, 23, 31, 255});
             for (int j = 0; j < 8; j++)
-                DrawCube({f.pos.x, .2f + j * .22f, f.pos.z + .42f}, .86f, .03f, .04f, {70, 82, 94, 255});
+                DrawCube({0, .2f + j * .22f, .42f}, .86f, .03f, .04f, {70, 82, 94, 255});
         } else if (f.type == PC)
-            drawTower(f.pos, f.dev);
+            drawTower({0, 0, 0}, f.dev);
+        else if (f.type == Monitor)
+            drawMonitor({0, 0, 0}, workshopDisplayOnline(f.dev), workshopDisplayBooted(f.dev),
+                        workshopMonitorLight(f.dev));
         else if (f.type == Switch || f.type == Router) {
-            DrawCube(vadd(f.pos, {0, 0, .4f}), 1.f, .17f, .27f, {40, 49, 60, 255});
-            DrawCube(vadd(f.pos, {-.46f, .03f, .54f}), .03f, .025f, .01f, workshopPowerLight(f.dev));
+            Vector3 size = itemSize(f.type);
+            DrawCube({0, 0, .4f}, size.x, size.y, size.z, {40, 49, 60, 255});
+            DrawCube({-size.x * .44f, .03f, .54f}, .03f, .025f, .01f, workshopPowerLight(f.dev));
         }
+        rlPopMatrix();
+        if (baseItem(f.type)) {
+            // Every added modular bay includes a visibly mounted power distribution rail.
+            float z = f.type == Desk ? -.53f : -.36f;
+            float width = f.type == Desk ? 1.64f : .96f;
+            rlPushMatrix();
+            rlTranslatef(f.pos.x, 0, f.pos.z);
+            rlRotatef(f.rotation * 90.f, 0, 1, 0);
+            DrawCube({0, .035f, z}, width, .07f, .18f, {73, 82, 95, 255});
+            rlPopMatrix();
+        }
+    }
+    if (placing && preview.hasTarget) {
+        Vector3 p = preview.pos, size = itemSize(placementItem);
+        Color c = preview.valid ? NC_GREEN : NC_RED;
+        rlPushMatrix();
+        rlTranslatef(p.x, p.y, p.z);
+        rlRotatef(preview.rotation * 90.f, 0, 1, 0);
+        auto ghost = [&](Vector3 center, float w, float h, float d) {
+            DrawCube(center, w, h, d, Color{c.r, c.g, c.b, 72});
+            DrawCubeWires(center, w + .006f, h + .006f, d + .006f, c);
+        };
+        auto floorOutline = [&](float w, float d) {
+            float x = w * .5f, z = d * .5f, y = .018f;
+            DrawLine3D({-x, y, -z}, {x, y, -z}, c);
+            DrawLine3D({x, y, -z}, {x, y, z}, c);
+            DrawLine3D({x, y, z}, {-x, y, z}, c);
+            DrawLine3D({-x, y, z}, {-x, y, -z}, c);
+        };
+        if (placementItem == Desk) {
+            ghost({0, .78f, 0}, 2.1f, .07f, 1.15f);
+            for (float x : {-.94f, .94f})
+                for (float z : {-.46f, .46f})
+                    ghost({x, .37f, z}, .08f, .74f, .08f);
+            floorOutline(size.x, size.z);
+        } else if (placementItem == Rack) {
+            for (float x : {-.47f, .47f})
+                for (float z : {-.32f, .32f})
+                    ghost({x, 1.f, z}, .07f, 2.f, .07f);
+            ghost({0, .1f, 0}, 1.05f, .07f, .76f);
+            ghost({0, 1.98f, 0}, 1.05f, .07f, .76f);
+            for (float y : {.37f, .8f, 1.4f, 1.75f})
+                ghost({0, y, 0}, 1.f, .055f, .70f);
+            floorOutline(size.x, size.z);
+        } else if (placementItem == Monitor) {
+            ghost({0, 0, 0}, .76f, .48f, .07f);
+            ghost({0, -.37f, 0}, .08f, .28f, .08f);
+            ghost({0, -.50f, 0}, .35f, .03f, .20f);
+            DrawLine3D({0, 0, .06f}, {0, 0, .35f}, c);
+        } else if (placementItem == PC) {
+            ghost({0, 0, 0}, .27f, .52f, .49f);
+            ghost({0, .15f, .25f}, .12f, .06f, .015f);
+            DrawLine3D({0, 0, .25f}, {0, 0, .55f}, c);
+        } else {
+            ghost({0, 0, .4f}, size.x, size.y, size.z);
+            DrawLine3D({0, 0, .55f}, {0, 0, .8f}, c);
+        }
+        rlPopMatrix();
     }
 }
 void workshopResolveCollisions(float &x, float &z) {
-    boundsCollision(x, z, deliveryPos.x - 1.1f, deliveryPos.z - .6f, deliveryPos.x + 1.1f,
-                    deliveryPos.z + .6f);
-    for (auto &f : furniture) {
-        if (f.type == Desk)
-            boundsCollision(x, z, f.pos.x - 1.06f, f.pos.z - .6f, f.pos.x + 1.06f, f.pos.z + .6f);
-        else if (f.type == Rack)
-            boundsCollision(x, z, f.pos.x - .55f, f.pos.z - .4f, f.pos.x + .55f, f.pos.z + .4f);
-    }
+    AABB2 d = deliveryBounds();
+    boundsCollision(x, z, d.x0, d.z0, d.x1, d.z1);
+    for (auto &f : furniture)
+        if (baseItem(f.type)) {
+            AABB2 b = footprint(f.type, f.pos, f.rotation);
+            boundsCollision(x, z, b.x0, b.z0, b.x1, b.z1);
+        }
 }
+
 int workshopTests() {
     buildScene();
     int errors = 0;
@@ -1157,6 +1507,49 @@ int workshopTests() {
     }
     gPlayer.feet = testPose;
     buildScene();
+    const Player savedPlayer = gPlayer;
+    stock[Desk] = 2;
+    stock[Rack] = 1;
+    stock[PC] = 2;
+    stock[Monitor] = 1;
+    stock[Switch] = 1;
+    const int baseSockets = (int)outlets.size();
+    playerSetPose(-7.4f, 1.1f, -9.2f, 0.f, 1.1f);
+    placementItem = Desk;
+    placementRotation = 1;
+    auto free = fromAim();
+    check(free.valid && free.rotation == 1 && fabsf(free.pos.x + 9.2f) < .03f &&
+              fabsf(free.pos.z - 1.1f) < .03f,
+          "crosshair produces arbitrary non-bay floor coordinates and quarter-turn");
+    check(free.valid && placeObject(Desk, free.pos, free.rotation, -1) && outlets.size() == baseSockets + 4,
+          "freeform desk with installed modular floor sockets");
+    check(!placeObject(Desk, free.pos, 0, -1) && stock[Desk] == 1,
+          "overlapping freeform desk rejected without consuming stock");
+    check(!placeObject(Desk, {-4.3f, 0, -3.7f}, 0, -1), "original room desk collision rejected");
+    check(!placeObject(Desk, {ROOM_HX - .1f, 0, 0}, 0, -1), "wall overhang rejected");
+    check(!placeObject(Desk, gPlayer.feet, 0, -1), "player footprint collision rejected");
+    playerSetPose(-7.4f, 1.1f, -9.2f, .79f, .55f);
+    placementItem = PC;
+    placementRotation = 1;
+    auto mount = fromAim();
+    check(mount.valid && mount.parent == 0 && placeObject(PC, mount.pos, mount.rotation, mount.parent),
+          "crosshair mounts rotated PC on freeform desk");
+    check(!placeObject(PC, mount.pos, 1, 0) && stock[PC] == 1, "overlapping tabletop gear rejected");
+    check(!placeObject(PC, {-8.f, 0, 1.1f}, 0, 0), "table edge overhang rejected");
+    check(placeObject(Monitor, {-9.2f, 0, 1.65f}, 1, 0),
+          "monitor independently mounts and rotates on same desk");
+    check(placeObject(Rack, {10.2f, 0, .7f}, 2, -1) && placeObject(Switch, {10.2f, 0, .7f}, 2, 3),
+          "freeform rack accepts inherited-orientation network equipment");
+    const int fp = findPort("pc8", "eth0"), fsw = findPort("sw9", "p1");
+    check(fp >= 0 && fsw >= 0 && fabsf(gPorts[fp].normal.x - 1) < .01f &&
+              fabsf(gPorts[fsw].normal.z + 1) < .01f,
+          "network connectors rotate with equipment");
+    check(configSave(gConfigPath) && configLoad(gConfigPath) && furniture.size() == 5 &&
+              furniture[0].rotation == 1 && furniture[1].parent == 0 &&
+              fabsf(furniture[0].pos.x + 9.2f) < .03f && outlets.size() == baseSockets + 8,
+          "freeform placement support orientation and sockets survive save/reload");
+    gPlayer = savedPlayer;
+    buildScene();
     return errors;
 }
 
@@ -1170,13 +1563,12 @@ bool workshopDisplayReady(int d) {
 }
 void workshopWrite(std::ostream &out) {
     out << "workshop_version 1\n";
-    for (auto &f : furniture) {
-        for (int i = 0; i < slotCount; i++)
-            if (fabsf(f.pos.x - slots[i].x) < .8f && fabsf(f.pos.z - slots[i].z) < .8f) {
-                out << "workshop_furniture " << int(f.type) << ' ' << i << '\n';
-                break;
-            }
-    }
+    auto oldPrecision = out.precision();
+    out << std::setprecision(9);
+    for (const auto &f : furniture)
+        out << "workshop_object " << int(f.type) << ' ' << f.pos.x << ' ' << f.pos.z << ' ' << f.rotation
+            << ' ' << f.parent << '\n';
+    out.precision(oldPrecision);
     for (int i = 0; i < Count; i++)
         out << "workshop_stock " << i << ' ' << stock[i] << "\nworkshop_delivery " << i << ' ' << delivered[i]
             << '\n';
@@ -1210,6 +1602,15 @@ bool workshopRead(const std::string &line) {
                 m.pc = -1;
                 m.on = false;
             }
+        }
+    } else if (key == "workshop_object") {
+        float x, z;
+        int rot, parent;
+        if (in >> index >> x >> z >> rot >> parent && index >= PC && index < Count) {
+            int old = stock[index];
+            stock[index]++;
+            placeObject((Item)index, {x, 0, z}, rot, parent, false);
+            stock[index] = old;
         }
     } else if (key == "workshop_furniture") {
         if (in >> index >> value && index >= PC && index < Count && value >= 0 && value < slotCount) {

@@ -380,6 +380,7 @@ int runLegacyTests() {
 
 
 } // namespace
+int freeformSaveTests();
 int runSelfTests() {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -394,12 +395,13 @@ int runSelfTests() {
     const int legacy = runLegacyTests();
     const int network = networkExtraTests();
     const int hardware = workshopTests();
+    const int freeform = freeformSaveTests();
     const int settings = settingsTests();
     const int apps = uiLogicTests();
     fs::remove(gConfigPath, ec);
     fs::remove(dir, ec);
     gConfigPath = prior;
-    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, settings=%d, apps=%d\n",
-                legacy, network, hardware, settings, apps);
-    return (legacy || network || hardware || settings || apps) ? 1 : 0;
+    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, freeform=%d, settings=%d, apps=%d\n",
+                legacy, network, hardware, freeform, settings, apps);
+    return (legacy || network || hardware || freeform || settings || apps) ? 1 : 0;
 }

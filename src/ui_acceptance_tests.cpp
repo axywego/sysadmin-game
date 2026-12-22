@@ -37,6 +37,8 @@ void frame() {
         settingsDraw();
     else if (workshopIsOpen())
         workshopDrawOverlay();
+    else if (workshopPlacementActive())
+        workshopPlacementHud();
     else
         drawHud(cam, playerForward());
     EndDrawing();
@@ -69,6 +71,27 @@ std::string workshopState() {
 bool stateLine(const std::string &line) {
     return workshopState().find(line + "\n") != std::string::npos;
 }
+struct SavedObject {
+    int item = -1;
+    float x = 0, z = 0;
+    int quarter = -1, parent = -2;
+};
+std::vector<SavedObject> placedObjects() {
+    std::vector<SavedObject> objects;
+    std::istringstream input(workshopState());
+    std::string line, tag;
+    while (std::getline(input, line)) {
+        std::istringstream row(line);
+        SavedObject a;
+        if (row >> tag && tag == "workshop_object" && row >> a.item >> a.x >> a.z >> a.quarter >> a.parent)
+            objects.push_back(a);
+    }
+    return objects;
+}
+bool placedAt(const SavedObject &object, int item, float x, float z, int quarter, int parent) {
+    return object.item == item && fabsf(object.x - x) < .06f && fabsf(object.z - z) < .06f &&
+           object.quarter == quarter && object.parent == parent;
+}
 } // namespace
 
 int runUiAcceptance() {
@@ -87,6 +110,35 @@ int runUiAcceptance() {
         std::fprintf(stderr, "UI acceptance: cannot read working directory\n");
         return 2;
     }
+    // Optional screenshot export only for explicitly provided existing directories.
+    fs::path screenshots;
+    std::string screenshotEnv;
+#ifdef _MSC_VER
+    char *value = nullptr;
+    size_t length = 0;
+    if (_dupenv_s(&value, &length, "SAO_UI_SCREENSHOT_DIR") == 0 && value)
+        screenshotEnv = value;
+    std::free(value);
+#else
+    if (const char *value = std::getenv("SAO_UI_SCREENSHOT_DIR"))
+        screenshotEnv = value;
+#endif
+    if (!screenshotEnv.empty()) {
+        screenshots = fs::absolute(fs::path(screenshotEnv), ec);
+        if (ec || !fs::is_directory(screenshots, ec)) {
+            std::fprintf(stderr, "UI acceptance: requested screenshot directory is unavailable\n");
+            return 2;
+        }
+    }
+    auto capture = [&](const char *filename) {
+        if (screenshots.empty())
+            return;
+        Image screenshot = LoadImageFromScreen();
+        bool ok = screenshot.data && ExportImage(screenshot, (screenshots / filename).string().c_str());
+        if (screenshot.data)
+            UnloadImage(screenshot);
+        check(ok, filename);
+    };
     auto temp = fs::temp_directory_path(ec);
     if (ec) {
         std::fprintf(stderr, "UI acceptance: cannot locate temporary directory\n");
@@ -120,6 +172,9 @@ int runUiAcceptance() {
         fs::remove(dir / "sao.conf", ec);
         if (ec)
             check(false, "remove isolated game config");
+        fs::remove(dir / "sao.conf.tmp", ec);
+        if (ec)
+            check(false, "remove isolated temporary game config");
         fs::remove(dir, ec);
         if (ec)
             check(false, "remove empty isolated test directory");
@@ -268,23 +323,79 @@ int runUiAcceptance() {
     check(stateLine("workshop_delivery 0 0") && stateLine("workshop_stock 0 1"),
           "near delivery table click transfers order to inventory");
     check(stateLine("workshop_stock 14 1") && stateLine("workshop_stock 12 1"), "collected desk and PC in inventory");
-    gPlayer.feet = {0, 0, -1.0f}; // selected slot remains near delivery; now far away
+    // Keep the legacy preset path and prove it still rejects remote construction.
+    gPlayer.feet = {0, 0, -1.0f};
     workshopClick(3);
-    check(stateLine("workshop_stock 14 1"), "placement blocked when player is far from selected slot");
+    check(stateLine("workshop_stock 14 1"), "preset placement blocked away from selected slot");
+    // Free placement uses a held ghost and checks the actual crosshair/floor, not the bay map.
+    workshopClick(4);
+    check(workshopPlacementActive() && !workshopIsOpen() && stateLine("workshop_stock 14 1"),
+          "select free placement: held desk ghost, inventory not consumed");
+    playerSetPose(-3.4f, -2.0f, -4.5f, 0, -3.6f);
+    frame(); // existing PC-1 desk footprint
+    key(settingsKey(GameAction::Use));
+    check(workshopPlacementActive() && stateLine("workshop_stock 14 1") && placedObjects().empty(),
+          "blocked floor at existing desk refuses placement without losing held item");
+    capture("placement-ghost-blocked.png");
+    playerSetPose(0, 0, 10.0f, 0, 0);
+    frame();
+    key(settingsKey(GameAction::Use));
+    check(workshopPlacementActive() && stateLine("workshop_stock 14 1"),
+          "target beyond placement reach refuses placement");
     key(KEY_ESCAPE);
-    gPlayer.feet = {-8.2f, 0, -3.6f}; // within placement reach but outside desk collision footprint
+    check(!workshopPlacementActive() && !settingsIsOpen() && stateLine("workshop_stock 14 1"),
+          "Esc cancels held object, restores normal world input and keeps stock");
+    // Select a deliberately non-bay floor coordinate.
+    playerSetPose(-7.4f, 1.1f, -9.2f, 0, 1.1f);
+    frame();
     key(KEY_T);
-    workshopClick(3);
-    check(stateLine("workshop_furniture 14 0") && stateLine("workshop_stock 14 0"),
-          "place new desk in nearby free slot");
-    workshopClick(1); // select the next stocked placeable item (PC)
+    workshopClick(4);
+    check(workshopPlacementActive(), "re-enter free placement with the same held desk");
+    const float heldX = gPlayer.feet.x;
+    key(settingsKey(GameAction::Forward));
+    check(workshopPlacementActive() && gPlayer.feet.x < heldX && stateLine("workshop_stock 14 1"),
+          "player moves while holding placement ghost");
+    playerSetPose(-7.4f, 1.1f, -9.2f, 0, 1.1f);
+    frame();
+    const int linkedBeforeRotation = (pcPort >= 0) ? gPorts[pcPort].link : -1;
+    key(KEY_R); // rotation belongs to placement context, although cut action is rebound to R
+    check(workshopPlacementActive() && stateLine("workshop_stock 14 1") &&
+              ((pcPort < 0) || gPorts[pcPort].link == linkedBeforeRotation),
+          "R rotates held ghost without consuming inventory or cutting Ethernet");
+    capture("placement-ghost-valid.png");
+    clickAt(GetScreenWidth() / 2, GetScreenHeight() / 2);
+    auto objects = placedObjects();
+    check(!workshopPlacementActive() && stateLine("workshop_stock 14 0") && objects.size() == 1 &&
+              placedAt(objects[0], 14, -9.2f, 1.1f, 1, -1),
+          "LMB places rotated desk at arbitrary non-bay floor coordinate; exact X/Z and quarter-turn saved");
+    // A PC may only mount on a support; aim at empty floor first, then the actual desktop.
+    key(KEY_T);
+    workshopClick(1);
+    workshopClick(4);
+    check(workshopPlacementActive() && stateLine("workshop_stock 12 1"), "select and hold PC for free mounting");
+    playerSetPose(-7.4f, 1.1f, -6.5f, 0, 2.4f);
+    frame();
+    key(settingsKey(GameAction::Use));
+    check(workshopPlacementActive() && stateLine("workshop_stock 12 1"),
+          "PC placement on bare floor rejected; support required");
     const auto oldCount = gDevs.size();
-    workshopClick(3);
-    check(gDevs.size() == oldCount + 1 && stateLine("workshop_furniture 12 0") && stateLine("workshop_stock 12 0"),
-          "place new PC on desk; network device registered");
+    playerSetPose(-7.4f, 1.1f, -9.2f, .79f, 1.1f);
+    frame();
+    frame(); // allow the hidden swap chain to present the new aimed frame
+    capture("placement-mount-ghost.png");
+    key(settingsKey(GameAction::Use));
+    objects = placedObjects();
+    check(!workshopPlacementActive() && gDevs.size() == oldCount + 1 && stateLine("workshop_stock 12 0") &&
+              objects.size() == 2 && objects[1].item == 12 && objects[1].parent == 0 &&
+              fabsf(objects[1].x + 9.2f) < .06f && fabsf(objects[1].z - 1.1f) < .06f,
+          "aim at newly rotated tabletop and mount PC; support relation and network device saved");
     if (gDevs.size() == oldCount + 1)
         check(!workshopOnline((int)oldCount), "new PC starts without power/components");
-    key(KEY_ESCAPE);
+    capture("placement-mounted.png");
+    if (workshopPlacementActive())
+        key(KEY_ESCAPE);
+    if (workshopIsOpen())
+        key(KEY_ESCAPE);
     const int pc = findDevice("pc1");
     if (pc >= 0) {
         const auto p = gDevs[pc].body;
@@ -320,6 +431,15 @@ int runUiAcceptance() {
         key(KEY_ESCAPE);
     } else
         check(false, "initial PC exists for hardware tests");
+    const auto savedCount = gDevs.size();
+    const bool saved = configSave(gConfigPath);
+    check(saved, "save free placement and mounted device to isolated game configuration");
+    const bool loaded = saved && configLoad(gConfigPath);
+    const auto restored = placedObjects();
+    check(loaded && gDevs.size() == savedCount && restored.size() == 2 &&
+              placedAt(restored[0], 14, -9.2f, 1.1f, 1, -1) && restored[1].item == 12 && restored[1].parent == 0 &&
+              fabsf(restored[1].x + 9.2f) < .06f && fabsf(restored[1].z - 1.1f) < .06f,
+          "load exact non-bay rotation, tabletop parent, coordinates and registered network device");
     cleanup();
     std::printf("UI acceptance result: %d passed, %d failed (raylib automation events; hidden window)\n", passes,
                 failures);

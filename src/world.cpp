@@ -570,9 +570,28 @@ void buildScene() {
     gNextColor = 3;
 }
 
-bool workshopPlacementFree(float x0,float z0,float x1,float z1) {
-    for (const AABB2& b : gColliders) if (x0 < b.x1 && x1 > b.x0 && z0 < b.z1 && z1 > b.z0) return false;
-    return x0 > -ROOM_HX && x1 < ROOM_HX && z0 > -ROOM_HZ && z1 < ROOM_HZ;
+bool worldPlacementFree(float x0, float z0, float x1, float z1) {
+    // Query only the fixed world. The workshop checks its own delivery table and furniture.
+    if (!std::isfinite(x0) || !std::isfinite(z0) || !std::isfinite(x1) || !std::isfinite(z1)
+        || x0 >= x1 || z0 >= z1) return false;
+    constexpr float wallClearance = 0.05f;
+    if (x0 < -ROOM_HX + wallClearance || x1 > ROOM_HX - wallClearance
+        || z0 < -ROOM_HZ + wallClearance || z1 > ROOM_HZ - wallClearance) return false;
+    auto overlaps = [&](const AABB2& b, float gap = 0.0f) {
+        return x0 < b.x1 + gap && x1 > b.x0 - gap && z0 < b.z1 + gap && z1 > b.z0 - gap;
+    };
+    // Small service clearance preserves the access gap between the legacy furniture and new bays.
+    for (const AABB2& b : gColliders) if (overlaps(b, 0.12f)) return false;
+    // Wall-mounted equipment does not have a ground collision box for the player, but
+    // tall furniture must not be built through it. Keep the entrance approach unobstructed.
+    const AABB2 fixedNoBuild[] = {
+        {-0.55f, -6.0f, 0.55f, -5.60f},       // SW-1
+        {5.65f, -6.0f, 6.55f, -5.60f},        // R-1
+        {6.76f, -6.0f, 7.24f, -5.60f},        // ISP
+        {-5.65f, 5.15f, -3.95f, 6.0f},        // entrance approach
+    };
+    for (const AABB2& b : fixedNoBuild) if (overlaps(b)) return false;
+    return true;
 }
 
 void resolveCollisions(float& x, float& z) {

@@ -197,6 +197,7 @@ int main(int argc, char** argv) {
         }
         if (settingsIsOpen()) settingsDraw();
         else if (workshopIsOpen()) workshopDrawOverlay();
+        else if (workshopPlacementActive()) workshopPlacementHud();
         else drawHud(cam, fwd);
         // Keep the frame meter out of the existing top-left HUD card.
         if (!settingsIsOpen() && !workshopIsOpen() && !uiPanelOpen() && !uiLaptopOpen()) DrawFPS(GetScreenWidth() - 105, GetScreenHeight() - 32);
