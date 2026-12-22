@@ -19,3 +19,8 @@ bool workshopRead(const std::string &line);
 bool workshopDisplayReady(int pc);
 
 void workshopOpenView(const std::string &view);
+
+Color workshopPowerLight(int dev);
+Color workshopMonitorLight(int index);
+
+bool workshopDisplayBooted(int index);

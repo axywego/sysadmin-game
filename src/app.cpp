@@ -3,6 +3,8 @@
 #include "settings.hpp"
 #include "ui.hpp"
 #include "world.hpp"
+#include "player.hpp"
+#include "workshop.hpp"
 
 void addToast(const std::string& text, Color color) {
     gToasts.push_back({text, gTime, color});
@@ -85,4 +87,32 @@ void updateInteraction() {
         if (gPending == gHover) gPending = -1;
         addToast(txt, {255, 190, 90, 255});
     }
+}
+
+// Route a single input frame to exactly one context, shared by live play and scripted UI tests.
+void gameInputTick(float dt) {
+    const bool panel = uiPanelOpen(), laptop = uiLaptopOpen();
+    bool consumed = false;
+    if (!gShotMode) {
+        if (settingsIsOpen()) { settingsUpdate(); consumed = true; }
+        else if (workshopIsOpen()) { workshopUpdate(); consumed = true; }
+        else if (panel) { uiUpdatePanel(); consumed = true; }
+        else if (laptop) { uiUpdateLaptop(); consumed = true; }
+        else if (uiHelpOpen() && IsKeyPressed(KEY_ESCAPE)) { uiCloseHelp(); consumed = true; }
+        else if (!uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
+        else if (!uiHelpOpen() && IsKeyPressed(KEY_F2)) { settingsOpenKnowledge(); consumed = true; }
+    }
+    bool world = !consumed && !panel && !laptop && !settingsIsOpen() && !workshopIsOpen();
+    const bool inputOk = world && !gShotMode && !uiHelpOpen();
+    playerUpdate(std::min(0.05f, dt), inputOk, inputOk);
+    Camera3D cam = playerCamera();
+    Vector3 fwd = playerForward();
+    if (world) {
+        gHover = uiHelpOpen() ? -1 : pickHover(cam, fwd);
+        gHoverDev = uiHelpOpen() ? -1 : pickHoverDevice(cam, fwd, gHover);
+        if (!gShotMode) {
+            if (!uiHelpOpen()) workshopUpdate();
+            if (!workshopIsOpen()) updateInteraction();
+        }
+    } else { gHover = -1; gHoverDev = -1; }
 }

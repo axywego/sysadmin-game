@@ -34,3 +34,6 @@ void uiToggleLaptop();
 void uiLaptopExecute(const std::string& cmd);   // для ввода, скриптов и тестов
 std::string uiLaptopLogText();                  // весь лог ноутбука текстом (для --selftest)
 void uiUpdateLaptop();
+
+bool uiRouterWebAvailable(int dev);
+int uiLogicTests();

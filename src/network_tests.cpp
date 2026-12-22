@@ -54,6 +54,8 @@ int networkExtraTests() {
           "expired lease without server clears address and DHCP DNS");
     check(setDhcpServer(router,true,lines) && portHasDhcpLease(p2),
           "service recovery allocates new lease");
+    check(!applyGateway(pc2,p2,"none",lines) && gPorts[p2].gw == ipMake(192,168,10,1),
+          "manual gateway cannot silently override DHCP lease");
     check(!applyIp(pc1,p1,ipStrCidr(gPorts[p2].ip,ipMaskFromPrefix(24)),lines),
           "duplicate assigned address rejected");
     check(!applyGateway(pc1,p1,"192.168.10.255",lines) &&
@@ -92,6 +94,54 @@ int networkExtraTests() {
     small = dhcpFindPool(router,lan2);
     check(small && small->gw == 0, "broadcast gateway rejected by DHCP pool CLI");
     run("end");
+    // End-to-end ICMP and DNS use actual CLI commands, not only model calls.
+    auto command = [&](int dev, const char* text) {
+        std::vector<NetLine> out;
+        bool clear = false, close = false;
+        runCliCommand(dev,text,out,clear,close);
+        std::string joined;
+        for (const NetLine& line : out) joined += line.text + "\n";
+        return joined;
+    };
+    auto contains = [](const std::string& value,const char* token) {
+        return value.find(token) != std::string::npos;
+    };
+    check(connectByName("r1","lan2","sw1","p6"),"connect second routed subnet");
+    command(pc2,"enable");
+    command(pc2,"ip set eth0 192.168.20.50/26");
+    command(pc2,"ip gw eth0 none");
+    command(pc1,"enable");
+    const auto failedPing = command(pc1,"ping 192.168.20.50");
+    check(contains(failedPing,"Запрос доставлен, но ответ не вернулся") &&
+          !contains(failedPing,"TTL=") && ipTrace(pc1,ipMake(192,168,20,50)).returnFailed,
+          "CLI ping rejects reachable destination without return gateway");
+    command(pc2,"ip gw eth0 192.168.20.1");
+    check(contains(command(pc1,"ping 192.168.20.50"),"TTL=63"),
+          "CLI ping succeeds after destination gateway repaired");
+    check(ipTrace(pc1,ipMake(192,168,20,1)).ok,
+          "router accepts packets for its other local interface");
+    const int srv = findDevice("srv1");
+    command(srv,"enable");
+    command(srv,"configure terminal");
+    command(srv,"ip dns server");
+    command(srv,"ip host office.test 192.168.10.11");
+    command(srv,"end");
+    command(pc1,"configure terminal");
+    command(pc1,"ip name-server 192.168.20.10");
+    command(pc1,"end");
+    command(srv,"ip gw eth0 none");
+    check(!contains(command(pc1,"nslookup office.test"),"nslookup: office.test"),
+          "DNS lookup cannot succeed without response route");
+    command(srv,"ip gw eth0 192.168.20.1");
+    check(contains(command(pc1,"nslookup office.test"),"nslookup: office.test"),
+          "DNS lookup succeeds after restoring response route");
+    command(router,"configure terminal");
+    command(router,"ip route 0.0.0.0 0.0.0.0 10.0.0.1");
+    command(router,"end");
+    check(!ipTrace(pc1,ipMake(172,16,50,5)).ok &&
+          !ipTrace(pc1,0).ok, "ISP refuses unrouted private and unspecified addresses");
+    check(ipTrace(pc1,ipMake(8,8,8,8)).internet,
+          "valid default route reaches simulated Internet");
     gTime = savedTime;
     buildScene();
     workshopReset();

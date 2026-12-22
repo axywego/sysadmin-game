@@ -103,6 +103,7 @@ void        resetTopology();
 
 // ─────────────────────────── порты: физика и логика ───────────────────────────
 int         physPort(int pi);                       // физический порт (для подинтерфейса — родитель)
+bool        portConfiguredUp(int pi); // administrative setting only
 bool        portAdminUp(int pi);                    // enabled у порта и его родителя
 bool        portHasCable(int pi);                   // есть рабочий кабель (с учётом shutdown и подинтерфейсов)
 std::string portCableText(int pi);                  // «кабель → X · port» или «кабель не подключён»
@@ -160,6 +161,8 @@ struct RouteTrace {
     int  ttl = 64;
     int  finalDev = -1;       // устройство-получатель (или ISP)
     uint32_t target = 0;
+    uint32_t sourceIp = 0; // source address selected by the first egress
+    bool returnFailed = false;
     std::vector<int> devs;    // устройства по пути (PC-1 → SW-1 → R-1 ...)
     std::vector<int> ports;   // задействованные порты (для анимации трафика)
     std::string message;      // причина неудачи (для ping)
@@ -180,3 +183,5 @@ std::string vlanListStr(int dev);
 
 // ─────────────────────────── CLI устройства ───────────────────────────
 void runCliCommand(int dev, const std::string& raw, std::vector<NetLine>& out, bool& wantClear, bool& wantClose);
+
+bool dhcpParseHost(int pi, const std::string& input, int& host, std::string& error);

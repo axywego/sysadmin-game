@@ -165,6 +165,20 @@ void uiToggleHelp() { sHelp = !sHelp; }
 namespace {
 const float TERM_LINE_H = 20.0f;
 
+// A single logical coordinate space for every device panel. Older fixed-pixel cards
+// spilled past the last row at 960x540; use the same transform for rendering AND picking.
+float panelScale() {
+    if (!IsWindowReady()) return 1.f;
+    return std::max(.01f, std::min({1.f, GetScreenWidth() / 1120.f, GetScreenHeight() / 720.f}));
+}
+Vector2 panelMouse() {
+    const auto p = GetMousePosition(); const float z = panelScale();
+    return {p.x/z, p.y/z};
+}
+void panelScissor(float x, float y, float w, float h) {
+    const float z = panelScale();
+    BeginScissorMode((int)(x*z),(int)(y*z),(int)ceilf(w*z),(int)ceilf(h*z));
+}
 struct PanelLayout {
     Rectangle win{}, close{};
     Rectangle tabs[3]{};
@@ -284,7 +298,7 @@ void termPush(const NetLine& l) {
 int termVisibleLines(float logH) { return std::max(1, (int)(logH / TERM_LINE_H)); }
 
 void clampTermScroll() {
-    PanelLayout L = panelLayout((float)GetScreenWidth(), (float)GetScreenHeight());
+    PanelLayout L = panelLayout(GetScreenWidth()/panelScale(), GetScreenHeight()/panelScale());
     int visible = termVisibleLines(L.termLog.height);
     int maxScroll = std::max(0, (int)sTermLines.size() - visible);
     sTermScroll = std::max(0, std::min(sTermScroll, maxScroll));
@@ -292,6 +306,10 @@ void clampTermScroll() {
 
 }  // namespace
 
+bool uiRouterWebAvailable(int dev) {
+    const int pi = findPort("r1","lan1");
+    return pi >= 0 && gPorts[pi].ip && workshopBooted(gPorts[pi].dev) && ipTrace(dev, gPorts[pi].ip).ok;
+}
 bool uiPanelOpen() { return sPanelOpen; }
 int  uiPanelDev() { return sPanelDev; }
 
@@ -392,7 +410,12 @@ int selectedDhcpIface() {
     return v[sDhcpIf];
 }
 
+double webCheckedAt = -10.0;
+int webCheckedDev = -1;
+bool webCachedAvailable = false;
+
 void setAppScreen(int screen) {
+    webCheckedAt = -10.0;
     sAppScreen = screen;
     sEditField = -1; sEditBuf.clear(); sAppOut.clear();
     sDhcpIf = 0; sAppIf = 0; sTicketSel = 0;
@@ -403,32 +426,15 @@ bool submitPoolEdit() {
     int pi = selectedDhcpIface();
     if (pi < 0) { cancelEdit(); return false; }
     const Port& sp = gPorts[pi];
-    DhcpPool& pool = dhcpPoolFor(sPanelDev, pi);
+    DhcpPool pool = dhcpPoolFor(sPanelDev, pi); // validate first; invalid entry must not mutate active configuration
     std::string spec = strTrim(sEditBuf);
     std::vector<NetLine> out;
     std::string err;
 
-    auto parseHost = [&](int& host) -> bool {
-        uint32_t ip = 0;
-        if (parseIpv4(spec, ip)) {
-            if (!inSubnet(sp.ip, sp.mask, ip) || ip == (sp.ip & sp.mask) || ip == (sp.ip | ~sp.mask)) {
-                err = fmt("Адрес %s не входит в подсеть %s.", spec.c_str(), ipStrCidr(sp.ip & sp.mask, sp.mask).c_str());
-                return false;
-            }
-            host = (int)(ip & ~sp.mask);
-            return true;
-        }
-        if (spec.empty() || spec.size() > 3) { err = "Введи номер хоста (1–254) или IP из подсети."; return false; }
-        for (char c : spec) if (!isdigit((unsigned char)c)) { err = "Введи номер хоста (1–254) или IP из подсети."; return false; }
-        host = atoi(spec.c_str());
-        if (host < 1 || host > 254) { err = "Номер хоста должен быть от 1 до 254."; return false; }
-        return true;
-    };
-
     bool ok = false;
     if (sEditField == 10 || sEditField == 11) {
         int h = 0;
-        if (parseHost(h)) {
+        if (dhcpParseHost(pi, spec, h, err)) {
             if (sEditField == 10) pool.startHost = h; else pool.endHost = h;
             if (pool.startHost > pool.endHost) err = "Начало диапазона больше конца.";
             else {
@@ -443,7 +449,7 @@ bool submitPoolEdit() {
         } else {
             uint32_t gw = 0;
             if (!parseIpv4(spec, gw) || gw == 0) err = "Неверный IP шлюза. Пример: 192.168.10.1 (или auto).";
-            else if (!inSubnet(sp.ip, sp.mask, gw) || gw == (sp.ip & sp.mask) || gw == (sp.ip | ~sp.mask))
+            else if (!inSubnet(sp.ip, sp.mask, gw) || !isUsableHost(gw,sp.mask))
                 err = fmt("Шлюз %s вне подсети интерфейса %s.", spec.c_str(), sp.name.c_str());
             else { pool.gw = gw; ok = true; out.push_back({fmt("Пул %s: шлюз для клиентов %s.", sp.name.c_str(), ipStr(gw).c_str()), NC_GREEN}); }
         }
@@ -453,7 +459,7 @@ bool submitPoolEdit() {
             out.push_back({fmt("Пул %s: DNS — адрес интерфейса (%s).", sp.name.c_str(), ipStr(sp.ip).c_str()), NC_GREEN});
         } else {
             uint32_t d = 0;
-            if (!parseIpv4(spec, d) || d == 0) err = "Неверный IP DNS-сервера. Пример: 192.168.20.10 (или auto).";
+            if (!parseIpv4(spec, d) || (d >> 24) == 0 || (d >> 24) == 127 || (d >> 24) >= 224) err = "Неверный IP DNS-сервера. Пример: 192.168.20.10 (или auto).";
             else { pool.dns = d; ok = true; out.push_back({fmt("Пул %s: DNS для клиентов %s.", sp.name.c_str(), ipStr(d).c_str()), NC_GREEN}); }
         }
     } else if (sEditField == 14) {
@@ -468,6 +474,7 @@ bool submitPoolEdit() {
         if (!err.empty()) sAppOut.push_back({err, NC_RED});
         return false;
     }
+    dhcpPoolFor(sPanelDev, pi) = std::move(pool);
     dhcpRefreshAll();
     sAppOut = out;
     cancelEdit();
@@ -578,6 +585,12 @@ void updateAppsMouse(const PanelLayout& L, Vector2 mp) {
         }
         return;
     }
+    if (sAppScreen == 5) {
+        // Refresh retries connectivity immediately instead of waiting for the periodic check.
+        const Rectangle refresh{L.body.x + L.body.width - 128, L.body.y + 90, 94, 24};
+        if (CheckCollisionPointRec(mp,refresh)) webCheckedAt=-10.0;
+        return;
+    }
     if (sAppScreen == 6) {
         for (int i = 0; i < (int)ticketsAll().size() && i < 8; i++)
             if (CheckCollisionPointRec(mp, A.ticketRow[i])) { sTicketSel = i; return; }
@@ -588,9 +601,9 @@ void updateAppsMouse(const PanelLayout& L, Vector2 mp) {
 // ═══════════════════════════ ОКНО УСТРОЙСТВА: ОБНОВЛЕНИЕ ═══════════════════════════
 void uiUpdatePanel() {
     if (!sPanelOpen) return;
-    const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+    const float W = GetScreenWidth()/panelScale(), H = GetScreenHeight()/panelScale();
     PanelLayout L = panelLayout(W, H);
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
 
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (CheckCollisionPointRec(mp, L.close)) { uiClosePanel(); return; }
@@ -735,7 +748,7 @@ void DrawDeviceOverview(const DeviceInfo& D, const PanelLayout& L) {
 void DrawAppCard(const PanelLayout& L, int idx, const std::string& badge, const std::string& title,
                  const std::string& sub, Color accent) {
     Rectangle r = appCardRect(L, idx);
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     bool hov = CheckCollisionPointRec(mp, r);
     DrawRectangleRounded(r, 0.18f, 8, hov ? Color{22, 32, 48, 255} : Color{16, 22, 34, 255});
     DrawRectangleRoundedLinesEx(r, 0.18f, 8, hov ? 1.8f : 1.2f, hov ? Color{110, 230, 255, 255} : Color{44, 58, 82, 230});
@@ -763,7 +776,7 @@ void DrawAppsList(const PanelLayout& L, int dev) {
     }
     int done = ticketsDoneCount(), total = (int)ticketsAll().size();
     std::string ticketsSub = fmt("выполнено %d из %d · заявки офиса и подсказки", done, total);
-    std::string webSub = "http://192.168.10.1 · интерфейсы, маршруты, DHCP-пулы, DNS";
+    std::string webSub = "R-1 · требуется сетевая связь с адресом lan1";
     std::string logSub = devIsRouter(dev)
         ? "события DHCP-сервера и выданные аренды"
         : "события DHCP-клиента: получение и потеря аренды";
@@ -791,7 +804,7 @@ void DrawAppsList(const PanelLayout& L, int dev) {
 
 void DrawNetworkApp(const PanelLayout& L, int dev, const AppLayout& A) {
     const DeviceInfo& D = gDevs[dev];
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     if (D.ports.empty()) return;
     if (sAppIf < 0 || sAppIf >= (int)D.ports.size()) sAppIf = 0;
     int pi = D.ports[sAppIf];
@@ -932,7 +945,7 @@ void drawPoolField(Rectangle r, const char* label, const std::string& val, Color
 }
 
 void DrawDhcpApp(const PanelLayout& L, int dev, const AppLayout& A) {
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     const float bx = L.body.x + 20;
     bool on = gDevs[dev].dhcpServer;
 
@@ -1053,7 +1066,7 @@ void DrawDhcpLogApp(const PanelLayout& L, int dev) {
         return;
     }
     size_t from = lg.size() > (size_t)maxLines ? lg.size() - (size_t)maxLines : 0;
-    BeginScissorMode((int)L.body.x, (int)L.body.y + 76, (int)L.body.width, (int)L.body.height - 100);
+    panelScissor((int)L.body.x, (int)L.body.y + 76, (int)L.body.width, (int)L.body.height - 100);
     for (size_t i = from; i < lg.size(); i++) {
         const std::string& s = lg[i];
         Color c = Color{206, 220, 236, 255};
@@ -1083,7 +1096,6 @@ void drawWrapped(Font f, float size, const std::string& text, float x, float y, 
 }
 
 void DrawWebApp(const PanelLayout& L, int dev) {
-    (void)dev;
     const float bx = L.body.x + 20, bw = L.body.width - 40;
     Rectangle page = {bx, L.body.y + 48, bw, L.body.height - 84};
     DrawRectangleRounded(page, 0.03f, 8, {11, 20, 28, 255});
@@ -1091,12 +1103,22 @@ void DrawWebApp(const PanelLayout& L, int dev) {
     DrawRectangle((int)page.x + 1, (int)page.y + 34, (int)page.width - 2, 1, {40, 64, 84, 255});
     for (int i = 0; i < 3; i++) DrawCircle((int)page.x + 18 + i * 14, (int)page.y + 17, 4.0f,
                                           i == 0 ? Color{255, 110, 100, 255} : (i == 1 ? Color{255, 200, 90, 255} : Color{110, 230, 150, 255}));
-    DrawStr(gFontMono, 13, "http://192.168.10.1  —  R-1 · веб-панель администратора", page.x + 62, page.y + 9, {168, 222, 244, 255});
-    DrawStr(gFontMono, 12, "SYSDMIN-OS 0.4", page.x + page.width - 148, page.y + 10, {96, 132, 156, 255});
+    const int webPort = findPort("r1","lan1");
+    const uint32_t webIp = webPort < 0 ? 0u : gPorts[webPort].ip;
+    DrawStr(gFontMono, 13, (webIp ? "http://" + ipStr(webIp) : "R-1.lan1: адрес не настроен") + "  ·  веб-панель администратора", page.x + 62, page.y + 9, {168, 222, 244, 255});
+    DrawStr(gFontMono, 12, "SYSADMIN-OS 0.5", page.x + page.width - 148, page.y + 10, {96, 132, 156, 255});
 
     int r1 = findDevice("r1");
     if (r1 < 0) return;
-    Vector2 mp = GetMousePosition();
+    if (dev != webCheckedDev || gTime < webCheckedAt || gTime-webCheckedAt >= .4) {
+        webCheckedDev=dev; webCheckedAt=gTime; webCachedAvailable=uiRouterWebAvailable(dev);
+    }
+    if (!webIp || !webCachedAvailable) {
+        DrawStr(gFontBold, 18, "Не удалось подключиться к R-1.", page.x+18, page.y+64, NC_AMBER);
+        DrawStr(gFontReg, 14, "Проверь питание, Ethernet, VLAN, адрес интерфейса и оба направления маршрута.", page.x+18, page.y+102, NC_DIM);
+        return;
+    }
+    Vector2 mp = panelMouse();
     bool hovRefresh = CheckCollisionPointRec(mp, {page.x + page.width - 108, page.y + 42, 94, 24});
     Rectangle rb = {page.x + page.width - 108, page.y + 42, 94, 24};
     DrawRectangleRounded(rb, 0.35f, 6, hovRefresh ? Color{26, 44, 62, 255} : Color{16, 28, 42, 255});
@@ -1184,7 +1206,7 @@ void DrawWebApp(const PanelLayout& L, int dev) {
 
 void DrawTicketsApp(const PanelLayout& L, int dev, const AppLayout& A) {
     (void)dev;
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     const auto& ts = ticketsAll();
     const float bx = L.body.x + 20, bw = L.body.width - 40;
     int done = ticketsDoneCount();
@@ -1227,7 +1249,7 @@ void DrawAppsTab(const PanelLayout& L, int dev) {
         DrawStr(gFontReg, 13, "Tab — переключить вкладку · Esc — закрыть окно", L.body.x + 20, L.body.y + L.body.height - 26, {118, 140, 166, 240});
         return;
     }
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     bool backHov = CheckCollisionPointRec(mp, A.back);
     DrawRectangleRounded(A.back, 0.35f, 8, backHov ? Color{30, 42, 62, 255} : Color{18, 24, 36, 255});
     DrawRectangleRoundedLinesEx(A.back, 0.35f, 8, 1.2f, backHov ? Color{120, 220, 255, 255} : Color{56, 70, 94, 255});
@@ -1251,7 +1273,7 @@ void DrawAppsTab(const PanelLayout& L, int dev) {
 }
 
 void DrawTerminalTab(const PanelLayout& L, const DeviceInfo& D) {
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
     DrawRectangleRounded(L.term, 0.02f, 8, {7, 10, 16, 255});
     DrawRectangleRoundedLinesEx(L.term, 0.02f, 8, 1.4f, {46, 60, 82, 255});
 
@@ -1262,7 +1284,7 @@ void DrawTerminalTab(const PanelLayout& L, const DeviceInfo& D) {
     int start = std::max(0, n - visible - scroll);
     int end = std::min(n, start + visible);
 
-    BeginScissorMode((int)L.termLog.x, (int)L.termLog.y, (int)L.termLog.width, (int)L.termLog.height);
+    panelScissor((int)L.termLog.x, (int)L.termLog.y, (int)L.termLog.width, (int)L.termLog.height);
     for (int i = start; i < end; i++)
         DrawStr(gFontMono, 14, sTermLines[i].text, L.termLog.x + 16, L.termLog.y + 4 + (i - start) * TERM_LINE_H, sTermLines[i].color);
     EndScissorMode();
@@ -1294,11 +1316,13 @@ void DrawTerminalTab(const PanelLayout& L, const DeviceInfo& D) {
 void DrawDevicePanel() {
     if (!sPanelOpen || sPanelDev < 0) return;
     const DeviceInfo& D = gDevs[sPanelDev];
-    const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+    const float W = GetScreenWidth()/panelScale(), H = GetScreenHeight()/panelScale();
     PanelLayout L = panelLayout(W, H);
     Rectangle r = L.win;
-    Vector2 mp = GetMousePosition();
+    Vector2 mp = panelMouse();
 
+    Camera2D panelCamera{}; panelCamera.zoom = panelScale();
+    BeginMode2D(panelCamera);
     DrawRectangle(0, 0, (int)W, (int)H, {0, 0, 0, 155});
     DrawRectangleRounded(r, 0.028f, 8, {12, 16, 24, 250});
     DrawRectangleRoundedLinesEx(r, 0.028f, 8, 1.8f, ColorAlpha(D.accent, 200));
@@ -1344,6 +1368,7 @@ void DrawDevicePanel() {
         DrawRectangleRoundedLinesEx(L.body, 0.02f, 8, 1.2f, {40, 52, 72, 255});
         DrawDeviceOverview(D, L);
     }
+    EndMode2D();
 }
 }  // namespace
 
@@ -1557,4 +1582,36 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
     // ноутбук и окно устройства рисуются поверх всего
     if (laptopOpen) uiDrawLaptop();
     DrawDevicePanel();
+}
+
+
+// Exercise actual GUI edit/connection decisions headlessly. Interactive picking and layout are
+// tested separately inside a real raylib window via --ui-test.
+int uiLogicTests() {
+    buildScene();
+    int errors = 0;
+    auto check=[&](bool ok, const char* text) {
+        std::printf("%s apps: %s\n",ok?"PASS":"FAIL",text);
+        if (!ok) ++errors;
+    };
+    const int pc=findDevice("pc1"), router=findDevice("r1");
+    check(!uiRouterWebAvailable(pc),"unconnected PC cannot open the simulated router web page");
+    connectByName("r1","lan1","sw1","p3");
+    check(uiRouterWebAvailable(pc),"PC on connected LAN can open router web page");
+    sPanelDev=router; sDhcpIf=0;
+    const int pi=selectedDhcpIface();
+    auto& pool=dhcpPoolFor(router,pi);
+    pool.startHost=100; pool.endHost=150;
+    sEditField=10; sEditBuf="200";
+    check(!submitPoolEdit() && pool.startHost==100 && pool.endHost==150,"rejected GUI range leaves running pool intact");
+    sEditField=13; sEditBuf="224.0.0.1";
+    check(!submitPoolEdit() && pool.dns==0,"GUI rejects multicast DNS");
+    sEditField=10; sEditBuf="105";
+    check(submitPoolEdit() && pool.startHost==105,"GUI applies a valid pool change");
+    setNetCfg("r1","lan1","192.168.10.1",26);
+    sEditBuf="64"; sEditField=11;
+    check(!submitPoolEdit() && pool.endHost==150,"GUI limits range to current subnet host space");
+    sPanelDev=-1; sEditField=-1; sEditBuf.clear(); sAppOut.clear();
+    buildScene();
+    return errors;
 }

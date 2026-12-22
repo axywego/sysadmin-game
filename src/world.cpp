@@ -168,7 +168,9 @@ void drawWorkstation(int variant) {
     Color scrBg = (variant == 0) ? Color{13, 38, 68, 255} : Color{11, 42, 30, 255};
     Color scrFg = (variant == 0) ? Color{86, 178, 255, 255} : Color{96, 232, 142, 255};
     if(!workshopDisplayOnline(variant)) { scrBg={12,14,20,255}; scrFg=scrBg; }
+    else if(!workshopDisplayBooted(variant)) { scrBg={61,43,20,255};scrFg=NC_AMBER; }
     DrawCube({monX, 1.315f, -3.80f}, 0.78f, 0.44f, 0.012f, scrBg);
+    DrawCube({monX + .36f,1.08f,-3.79f},.025f,.012f,.008f,workshopMonitorLight(variant));
     DrawCube({monX, 1.505f, -3.793f}, 0.78f, 0.035f, 0.012f, Shade(scrFg, 0.55f));
     const float widths[7] = {0.46f, 0.30f, 0.56f, 0.22f, 0.40f, 0.52f, 0.34f};
     for (int k = 0; k < 7; k++) {
@@ -185,7 +187,7 @@ void drawWorkstation(int variant) {
     DrawCube({twX, 1.14f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
     DrawCube({twX, 1.085f, -3.296f}, 0.16f, 0.022f, 0.01f, {18, 20, 26, 255});
     DrawCube({twX, 1.205f, -3.294f}, 0.03f, 0.012f, 0.012f,
-             !workshopBooted(findDevice(variant == 0 ? "pc1" : "pc2")) ? NC_DIM : (variant == 0 ? Color{86, 200, 255, 255} : Color{96, 232, 142, 255}));
+             workshopPowerLight(findDevice(variant == 0 ? "pc1" : "pc2")));
 
     // сетевой порт на морде системника: рамка карты + подпись-точка.
     // Координаты совпадают с pc1:eth0 / pc2:eth0 из buildScene (единственный Ethernet-порт).

@@ -13,9 +13,11 @@
 #include "settings.hpp"
 #include "workshop.hpp"
 #include "render.hpp"
+#include "benchmark_scene.hpp"
 #include <numeric>
 
 int runSelfTests();
+int runUiAcceptance();
 
 namespace {
 void applyLinks(const std::vector<std::pair<std::string, std::string>>& links) {
@@ -38,7 +40,7 @@ void printUsage() {
            "           [--panel dev[:overview|apps|term]] [--cmd \"ipconfig\" ...]\n"
            "           [--laptop] [--lcmd \"connect sw1\" ...]\n"
            "           [--pos x z] [--look x y z] [--shot out.png] [--frames N]\n"
-           "           [--config sao.conf] [--noconfig] [--selftest] [--benchmark N] [--legacy-geometry] [--view shop|hardware|delivery|pause|knowledge] [--hidden]\n"
+           "           [--config sao.conf] [--noconfig] [--selftest] [--ui-test] [--benchmark N] [--benchmark-populated] [--legacy-geometry] [--view shop|hardware|delivery|pause|knowledge] [--hidden]\n"
            "  --config FILE     файл конфигурации (по умолчанию sao.conf, загружается при старте)\n"
            "  --noconfig        не загружать сохранённую конфигурацию\n"
            "  --panel dev:apps  открыть устройство на вкладке «Приложения» (pc1 — сетевые настройки, r1 — DHCP)\n"
@@ -52,7 +54,7 @@ int main(int argc, char** argv) {
     bool helpOff = false, hasPos = false, hasLook = false, selfTest = false, laptopFlag = false, noConfig = false;
     float px = 0, pz = 3.9f, lx = 0, ly = 0, lz = 0;
     int shotFrames = 12, benchFrames = 0, shotWidth = 1280, shotHeight = 720;
-    bool hidden = false, legacyGeometry = false;
+    bool hidden = false, legacyGeometry = false, uiAcceptance = false, populated = false;
     std::vector<std::pair<std::string, std::string>> extraLinks;
     std::vector<std::string> scriptCmds, laptopCmds;
 
@@ -72,6 +74,8 @@ int main(int argc, char** argv) {
         else if (a == "--frames" && i + 1 < argc) shotFrames = atoi(argv[++i]);
         else if (a == "--benchmark" && i + 1 < argc) benchFrames = std::max(1, std::min(10000, atoi(argv[++i])));
         else if (a == "--hidden") hidden = true;
+        else if (a == "--benchmark-populated") populated = true;
+        else if (a == "--ui-test") uiAcceptance = true;
         else if (a == "--legacy-geometry") legacyGeometry = true;
         else if (a == "--no-help") helpOff = true;
         else if (a == "--noconfig") noConfig = true;
@@ -80,7 +84,9 @@ int main(int argc, char** argv) {
         else if (a == "--help") { printUsage(); return 0; }
     }
 
+    if (populated && !benchFrames) { std::fprintf(stderr,"--benchmark-populated requires --benchmark N\n"); return 2; }
     if (selfTest) return runSelfTests();
+    if (uiAcceptance) return runUiAcceptance();
 
     SetTraceLogLevel(LOG_WARNING);
     const bool scripted = benchFrames > 0 || !shotPath.empty();
@@ -101,7 +107,8 @@ int main(int argc, char** argv) {
     uiSetHelp(!helpOff && !benchFrames);
     gShotMode = scripted;
 
-    if (!noConfig && configFileExists(gConfigPath) && configLoad(gConfigPath)) cliResetAll();
+    if (!noConfig && !populated && configFileExists(gConfigPath) && configLoad(gConfigPath)) cliResetAll();
+    if (populated && !prepareBenchmarkScene()) { std::fprintf(stderr,"Incomplete benchmark fixture\n"); CloseWindow(); return 2; }
     applyLinks(extraLinks);
 
     if (!pendingSpec.empty()) {
@@ -171,47 +178,28 @@ int main(int argc, char** argv) {
         const double now = GetTime();
         const double elapsed = std::max(0.0, now - previousTime);
         previousTime = now;
-        const bool panel = uiPanelOpen(), laptop = uiLaptopOpen();
-        bool consumed = false;
-        if (!gShotMode) {
-            if (settingsIsOpen()) { settingsUpdate(); consumed = true; }
-            else if (workshopIsOpen()) { workshopUpdate(); consumed = true; }
-            else if (panel) { uiUpdatePanel(); consumed = true; }
-            else if (laptop) { uiUpdateLaptop(); consumed = true; }
-            else if (uiHelpOpen() && IsKeyPressed(KEY_ESCAPE)) { uiCloseHelp(); consumed = true; }
-            else if (!uiHelpOpen() && gPending < 0 && IsKeyPressed(KEY_ESCAPE)) { settingsOpen(); consumed = true; }
-            else if (!uiHelpOpen() && IsKeyPressed(KEY_F2)) { settingsOpenKnowledge(); consumed = true; }
-        }
+        gameInputTick(static_cast<float>(elapsed));
         if (!settingsIsOpen()) {
             gTime += elapsed;
             dhcpTick();
             if (gTime - lastTicketCheck > 0.4) { lastTicketCheck = gTime; ticketsRefresh(); }
         }
-        bool world = !consumed && !panel && !laptop && !settingsIsOpen() && !workshopIsOpen();
-        const bool inputOk = world && !gShotMode && !uiHelpOpen();
-        playerUpdate(std::min(0.05f, (float)elapsed), inputOk, inputOk);
         Camera3D cam = playerCamera();
         Vector3 fwd = playerForward();
-        if (world) {
-            gHover = uiHelpOpen() ? -1 : pickHover(cam, fwd);
-            gHoverDev = uiHelpOpen() ? -1 : pickHoverDevice(cam, fwd, gHover);
-            if (!gShotMode) {
-                if (!uiHelpOpen()) workshopUpdate();
-                if (!workshopIsOpen()) updateInteraction();
-            }
-        } else { gHover = -1; gHoverDev = -1; }
 
         BeginDrawing();
         ClearBackground({8, 10, 16, 255});
-        BeginMode3D(cam);
         if (benchFrames) renderStatsReset();
-        drawWorld((float)gTime, gHover, gPending);
-        EndMode3D();
+        if (!settingsIsOpen()) {
+            BeginMode3D(cam);
+            drawWorld((float)gTime, gHover, gPending);
+            EndMode3D();
+        }
         if (settingsIsOpen()) settingsDraw();
         else if (workshopIsOpen()) workshopDrawOverlay();
         else drawHud(cam, fwd);
         // Keep the frame meter out of the existing top-left HUD card.
-        if (!settingsIsOpen() && !workshopIsOpen()) DrawFPS(GetScreenWidth() - 105, GetScreenHeight() - 32);
+        if (!settingsIsOpen() && !workshopIsOpen() && !uiPanelOpen() && !uiLaptopOpen()) DrawFPS(GetScreenWidth() - 105, GetScreenHeight() - 32);
         EndDrawing();
 
         frame++;

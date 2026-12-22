@@ -82,7 +82,7 @@ std::vector<Vector3> outlets;
 std::array<int, Count> delivered{}, stock{};
 std::vector<Row> rows;
 int mode = 0, selected = 0, scroll = 0, current = 0, chosenMonitor = 0, chosenItem = Desk, chosenSlot = 0,
-    outletChoice = 0, monitorPc = 0;
+    outletChoice = -1, monitorOutletChoice = -1, monitorPc = -1;
 std::string note;
 const Vector3 deliveryPos{0, 0.83f, 4.35f};
 const Color wallPlug{225, 221, 214, 255};
@@ -92,6 +92,7 @@ const Vector3 slots[] = {{-10.0f, 0, -3.6f}, {-10.0f, 0, -0.6f}, {-10.0f, 0, 2.4
                          {10.0f, 0, -3.6f},  {10.0f, 0, -0.6f},  {10.0f, 0, 2.4f},
                          {-6.0f, 0, 4.3f},   {-3.0f, 0, 4.3f},   {3.0f, 0, 4.3f}};
 constexpr int slotCount = sizeof(slots) / sizeof(slots[0]);
+constexpr float serviceReach = 3.0f, placementReach = 3.4f, acCableLimit = 3.2f, videoCableLimit = 3.0f;
 
 bool valid(int d) { return d >= 0 && d < (int)gDevs.size(); }
 bool pc(int d) { return valid(d) && gDevs[d].kind == "pc"; }
@@ -104,18 +105,67 @@ bool outletUsed(int n) {
             return true;
     return false;
 }
+float groundDistance(Vector3 a, Vector3 b) { return hypotf(a.x - b.x, a.z - b.z); }
+bool nearPosition(Vector3 pos, float reach = serviceReach) {
+    return groundDistance(gPlayer.feet, pos) <= reach;
+}
+bool serviceAt(Vector3 pos) {
+    if (nearPosition(pos))
+        return true;
+    note = fmt("Подойдите к объекту: %.1f м до него (доступ до %.1f м).", groundDistance(gPlayer.feet, pos),
+               serviceReach);
+    return false;
+}
+bool serviceDevice(int d) { return valid(d) && serviceAt(gDevs[d].body); }
+bool serviceDisplay(int d) { return d >= 0 && d < (int)displays.size() && serviceAt(displays[d].pos); }
+bool compatibleAC(Vector3 pos, int n) {
+    return n >= 0 && n < (int)outlets.size() && vlen(vsub(pos, outlets[n])) <= acCableLimit;
+}
+int nearestOutlet(Vector3 pos, int currentOutlet = -1) {
+    if (compatibleAC(pos, currentOutlet))
+        return currentOutlet;
+    int best = -1;
+    float distance = acCableLimit + .01f;
+    for (int i = 0; i < (int)outlets.size(); i++)
+        if (compatibleAC(pos, i) && (!outletUsed(i) || i == currentOutlet)) {
+            float d = vlen(vsub(pos, outlets[i]));
+            if (d < distance) {
+                distance = d;
+                best = i;
+            }
+        }
+    return best;
+}
+int nextOutlet(Vector3 pos, int selection, int currentOutlet) {
+    for (int j = 1; j <= (int)outlets.size(); j++) {
+        int i = (std::max(-1, selection) + j) % outlets.size();
+        if (compatibleAC(pos, i) && (!outletUsed(i) || i == currentOutlet))
+            return i;
+    }
+    return -1;
+}
 void refresh() { dhcpRefreshAll(); }
 void say(std::string text) { note = std::move(text); }
 void setPower(int d, bool on) {
     if (!valid(d) || d >= (int)machines.size())
         return;
     auto &m = machines[d];
+    if (on && pc(d) && m.panel) {
+        say("Перед запуском закройте корпус.");
+        return;
+    }
     if (on && m.outlet < 0) {
         say("Сначала подключите питание.");
         return;
     }
     m.on = on;
     refresh();
+}
+bool postReady(const Machine &m) {
+    for (int i : {Board, CPU, Cooler, RAM, PSU, ATX, CPUCable, FanCable})
+        if (!m.parts[i])
+            return false;
+    return true;
 }
 bool fullyBooted(const Machine &m) {
     for (int i = 0; i < partCount; ++i)
@@ -125,7 +175,7 @@ bool fullyBooted(const Machine &m) {
 }
 bool plugMachine(int d, int n) {
     if (!valid(d) || d >= (int)machines.size() || n < 0 || n >= (int)outlets.size() || outletUsed(n) ||
-        machines[d].outlet >= 0)
+        machines[d].outlet >= 0 || !compatibleAC(gDevs[d].body, n) || (pc(d) && machines[d].panel))
         return false;
     machines[d].outlet = n;
     refresh();
@@ -133,7 +183,7 @@ bool plugMachine(int d, int n) {
 }
 bool plugDisplay(int d, int n) {
     if (d < 0 || d >= (int)displays.size() || n < 0 || n >= (int)outlets.size() || outletUsed(n) ||
-        displays[d].outlet >= 0)
+        displays[d].outlet >= 0 || !compatibleAC(displays[d].pos, n))
         return false;
     displays[d].outlet = n;
     return true;
@@ -296,14 +346,106 @@ void addRow(std::string label, std::string status, std::function<void()> action 
 }
 std::string yes(bool b) { return b ? "Да" : "Нет"; }
 std::string outletName(int i) { return i < 0 ? "Не подключено" : fmt("Розетка %d", i + 1); }
-void cycleDevice() {
-    if (gDevs.empty())
+bool videoCompatible(int mi, int d) {
+    return mi >= 0 && mi < (int)displays.size() && pc(d) &&
+           vlen(vsub(displays[mi].pos, gDevs[d].body)) <= videoCableLimit;
+}
+bool videoAvailable(int mi, int d) {
+    if (!videoCompatible(mi, d))
+        return false;
+    for (int i = 0; i < (int)displays.size(); i++)
+        if (i != mi && displays[i].pc == d)
+            return false;
+    return true;
+}
+bool connectVideo(int mi, int d) {
+    if (mi < 0 || mi >= (int)displays.size() || displays[mi].pc >= 0 || !videoAvailable(mi, d))
+        return false;
+    displays[mi].pc = d;
+    return true;
+}
+int nextVideo(int mi, int selected) {
+    for (int j = 1; j <= (int)gDevs.size(); j++) {
+        int d = (std::max(-1, selected) + j) % gDevs.size();
+        if (videoAvailable(mi, d))
+            return d;
+    }
+    return -1;
+}
+void selectMonitor(int mi) {
+    if (mi < 0 || mi >= (int)displays.size())
         return;
-    current = (current + 1) % (int)gDevs.size();
+    chosenMonitor = mi;
+    auto &m = displays[mi];
+    monitorOutletChoice = nearestOutlet(m.pos, m.outlet);
+    monitorPc = m.pc >= 0 ? m.pc : nextVideo(mi, -1);
+}
+void selectDevice(int d) {
+    if (!valid(d))
+        return;
+    current = d;
+    outletChoice = nearestOutlet(gDevs[d].body, machines[d].outlet);
+    int nearest = chosenMonitor;
+    float best = 1e6f;
+    for (int i = 0; i < (int)displays.size(); i++) {
+        float dist = vlen(vsub(displays[i].pos, gDevs[d].body));
+        if (displays[i].pc == d) {
+            nearest = i;
+            break;
+        }
+        if (dist < best) {
+            best = dist;
+            nearest = i;
+        }
+    }
+    selectMonitor(nearest);
+}
+void cycleDevice() {
+    if (!gDevs.empty())
+        selectDevice((current + 1) % gDevs.size());
 }
 void cycleOutlet() {
-    if (!outlets.empty())
-        outletChoice = (outletChoice + 1) % (int)outlets.size();
+    if (valid(current))
+        outletChoice = nextOutlet(gDevs[current].body, outletChoice, machines[current].outlet);
+}
+std::string rangeText(Vector3 p) {
+    return fmt("%.1f м%s", groundDistance(gPlayer.feet, p),
+               nearPosition(p) ? " / доступно" : " / подойдите ближе");
+}
+std::string outletText(Vector3 p, int n, int attached = -1) {
+    return n < 0 ? "Нет свободной розетки в пределах кабеля"
+                 : outletName(n) + fmt(" / %.1f м", vlen(vsub(p, outlets[n]))) +
+                       (n == attached   ? " (подключена)"
+                        : outletUsed(n) ? " (занята)"
+                                        : " (свободна)");
+}
+std::string networkStatus(int d) {
+    if (!workshopBooted(d))
+        return "Выключено / нет загрузки";
+    if (!workshopOnline(d))
+        return "Нет сетевой карты";
+    for (int p : gDevs[d].ports)
+        if (portHasCable(p))
+            return "Линк активен";
+    return "Нет линка Ethernet";
+}
+std::string bootStatus(const Machine &m) {
+    if (!postReady(m))
+        return "POST: нет важных компонентов";
+    if (!fullyBooted(m))
+        return "POST готов / нет загрузочного диска";
+    return "Комплект для загрузки готов";
+}
+void interactPart(int d, int i) {
+    if (serviceDevice(d))
+        togglePart(d, i);
+}
+void tryPlace(Item t, int s) {
+    if (!nearPosition(location(s), placementReach)) {
+        say("Подойдите к выбранной ячейке на плане.");
+        return;
+    }
+    placeItem(t, s);
 }
 void buildRows() {
     rows.clear();
@@ -320,109 +462,150 @@ void buildRows() {
             if (delivered[i])
                 addRow(std::string("На столе: ") + names[i], std::to_string(delivered[i]), {}, false);
         addRow("Выбрать предмет для размещения",
-               std::string(names[chosenItem]) + fmt(" / в наличии %d", stock[chosenItem]),
-               [] { chosenItem = chosenItem == Count - 1 ? PC : chosenItem + 1; });
+               std::string(names[chosenItem]) + fmt(" / в наличии %d", stock[chosenItem]), [] {
+                   for (int j = 1; j <= Count - PC; j++) {
+                       int i = PC + (chosenItem - PC + j) % (Count - PC);
+                       if (stock[i] > 0) {
+                           chosenItem = i;
+                           break;
+                       }
+                   }
+               });
         const auto p = location(chosenSlot);
         addRow("Выбрать место установки", fmt("Ячейка %d / X %.0f Z %.1f", chosenSlot + 1, p.x, p.z),
                [] { chosenSlot = (chosenSlot + 1) % slotCount; });
-        addRow("Установить предмет", names[chosenItem], [=] { placeItem((Item)chosenItem, chosenSlot); });
+        addRow("Установить предмет", names[chosenItem], [=] { tryPlace((Item)chosenItem, chosenSlot); });
         addRow("Инвентарь компонентов", "Детали устанавливаются во вкладке H", {}, false);
         for (int i = 0; i < Count; i++)
             if (stock[i])
-                addRow(names[i], std::to_string(stock[i]), {}, false);
+                addRow(
+                    names[i], std::to_string(stock[i]) + (i >= PC ? " / выбрать" : ""),
+                    [i] {
+                        if (i >= PC)
+                            chosenItem = i;
+                    },
+                    i >= PC);
     } else if (mode == 3) {
         if (gDevs.empty())
             return;
         current = std::clamp(current, 0, (int)gDevs.size() - 1);
         const int d = current;
         auto &m = machines[d];
-        addRow("Выбрать устройство", gDevs[d].label + "  [Enter: следующее]", [] { cycleDevice(); });
-        addRow("Сетевой статус", workshopOnline(d) ? "Работает" : "Нет связи / питания / NIC", {}, false);
-        addRow("Выбрать розетку",
-               outletName(outletChoice) + (outletUsed(outletChoice) ? " (занята)" : " (свободна)"),
-               [] { cycleOutlet(); });
+        addRow("Выбрать устройство", gDevs[d].label + "  [следующее]", [] { cycleDevice(); });
+        addRow("Расстояние до устройства", rangeText(gDevs[d].body), {}, false);
+        addRow("Сетевой статус", networkStatus(d), {}, false);
+        addRow("Выбрать розетку", outletText(gDevs[d].body, outletChoice, m.outlet), [] { cycleOutlet(); });
         addRow("Кабель питания", outletName(m.outlet), [d] {
+            if (!serviceDevice(d))
+                return;
             if (machines[d].outlet >= 0)
                 unplugMachine(d);
             else if (!plugMachine(d, outletChoice))
-                say("Розетка занята, выберите свободную.");
+                say("Закройте корпус и выберите свободную розетку в пределах кабеля.");
+            else
+                outletChoice = nearestOutlet(gDevs[d].body, machines[d].outlet);
         });
-        addRow("Кнопка питания", m.on ? "Вкл" : "Выкл", [d] { setPower(d, !machines[d].on); });
+        addRow("Кнопка питания", m.on ? "Вкл" : "Выкл", [d] {
+            if (serviceDevice(d))
+                setPower(d, !machines[d].on);
+        });
         if (pc(d)) {
             addRow("Боковая крышка корпуса", m.panel ? "Открыта" : "Закрыта", [d] {
+                if (!serviceDevice(d))
+                    return;
                 auto &a = machines[d];
                 if (a.on || a.outlet >= 0)
                     say("Сначала выключите ПК и отсоедините питание.");
                 else
                     a.panel = !a.panel;
             });
-            addRow("POST: проверка компонентов",
-                   fullyBooted(m) ? "Комплект исправен" : "Не хватает деталей / внутренних кабелей", {},
-                   false);
+            addRow("POST: проверка компонентов", bootStatus(m), {}, false);
             for (int i = 0; i < partCount; i++)
                 addRow(names[i],
                        std::string(m.parts[i] ? "Установлено" : "Отсутствует") + fmt(" / запас %d", stock[i]),
-                       [d, i] { togglePart(d, i); });
+                       [d, i] { interactPart(d, i); });
         }
         if (!displays.empty()) {
             int mi = chosenMonitor;
             auto &mon = displays[mi];
             addRow("Выбрать монитор", fmt("Монитор %d", mi + 1),
-                   [] { chosenMonitor = (chosenMonitor + 1) % displays.size(); });
+                   [] { selectMonitor((chosenMonitor + 1) % displays.size()); });
+            addRow("Расстояние до монитора", rangeText(mon.pos), {}, false);
+            addRow("Монитор: выбрать розетку", outletText(mon.pos, monitorOutletChoice, mon.outlet), [mi] {
+                monitorOutletChoice = nextOutlet(displays[mi].pos, monitorOutletChoice, displays[mi].outlet);
+            });
             addRow("Монитор: кабель питания", outletName(mon.outlet), [mi] {
+                if (!serviceDisplay(mi))
+                    return;
                 if (displays[mi].outlet >= 0)
                     unplugDisplay(mi);
-                else if (!plugDisplay(mi, outletChoice))
-                    say("Выберите свободную розетку.");
+                else if (!plugDisplay(mi, monitorOutletChoice))
+                    say("Выберите свободную розетку в пределах кабеля.");
+                else
+                    monitorOutletChoice = nearestOutlet(displays[mi].pos, displays[mi].outlet);
             });
             addRow("Монитор: кнопка питания", mon.on ? "Вкл" : "Выкл", [mi] {
+                if (!serviceDisplay(mi))
+                    return;
                 if (displays[mi].outlet < 0)
                     say("Сначала подключите питание.");
                 else
                     displays[mi].on = !displays[mi].on;
             });
             addRow("Монитор: выбрать источник HDMI/DP",
-                   pc(monitorPc) ? gDevs[monitorPc].label : "Выберите компьютер", [] {
-                       for (int i = 0; i < (int)gDevs.size(); i++) {
-                           monitorPc = (monitorPc + 1) % gDevs.size();
-                           if (pc(monitorPc))
-                               break;
-                       }
-                   });
+                   pc(monitorPc) ? gDevs[monitorPc].label : "Нет доступного выхода рядом",
+                   [mi] { monitorPc = nextVideo(mi, monitorPc); });
             addRow("Монитор: видеокабель", valid(mon.pc) ? gDevs[mon.pc].label : "Не подключён", [mi] {
+                if (!serviceDisplay(mi))
+                    return;
                 if (displays[mi].pc >= 0) {
                     displays[mi].pc = -1;
                     return;
                 }
-                if (!pc(monitorPc))
-                    return;
-                for (auto &mo : displays)
-                    if (mo.pc == monitorPc) {
-                        say("Выход видео уже занят другим монитором.");
-                        return;
-                    }
-                displays[mi].pc = monitorPc;
+                if (!connectVideo(mi, monitorPc))
+                    say("Нет свободного видеовыхода в пределах кабеля HDMI/DP.");
             });
-            addRow("Монитор: изображение", workshopDisplayOnline(mi) ? "Есть видео" : "Нет сигнала", {},
-                   false);
+            addRow("Монитор: изображение",
+                   workshopDisplayOnline(mi)
+                       ? (workshopDisplayBooted(mi) ? "Есть видео ОС" : "BIOS / нет загрузки")
+                       : "Нет сигнала",
+                   {}, false);
         }
     }
 }
 void setMode(int m) {
     if (mode == m)
         m = 0;
-    if (!mode && m) {
+    if (!mode && m)
         EnableCursor();
-        if (gHoverDev >= 0)
-            current = gHoverDev;
+    if (m == 3) {
+        int nearest = 0;
+        float best = 1e6f;
+        for (int i = 0; i < (int)gDevs.size(); i++) {
+            float d = groundDistance(gPlayer.feet, gDevs[i].body);
+            if (d < best) {
+                nearest = i;
+                best = d;
+            }
+        }
+        selectDevice(valid(gHoverDev) && nearPosition(gDevs[gHoverDev].body) ? gHoverDev : nearest);
+    }
+    if (m == 2) {
+        float best = 1e6f;
+        for (int i = 0; i < slotCount; i++) {
+            float d = groundDistance(gPlayer.feet, slots[i]);
+            if (d < best) {
+                chosenSlot = i;
+                best = d;
+            }
+        }
     }
     if (mode && !m) {
         DisableCursor();
         playerSuppressLook(.15);
     }
     mode = m;
-    selected = 0;
-    scroll = 0;
+    selected = scroll = 0;
     note.clear();
 }
 void boundsCollision(float &x, float &z, float a, float b, float c, float d) {
@@ -448,19 +631,20 @@ void drawDesk(Vector3 p) {
         for (float dz : {-.46f, .46f})
             DrawCube({p.x + dx, .37f, p.z + dz}, .08f, .74f, .08f, metal);
 }
-void drawMonitor(Vector3 p, bool on) {
+void drawMonitor(Vector3 p, bool on, bool booted, Color light) {
     DrawCube(p, .76f, .48f, .07f, metal);
-    DrawCube(vadd(p, {0, 0, .045f}), .69f, .40f, .012f, on ? Color{23, 60, 92, 255} : Color{12, 14, 20, 255});
+    DrawCube(vadd(p, {0, 0, .045f}), .69f, .40f, .012f,
+             on ? (booted ? Color{23, 60, 92, 255} : Color{61, 43, 20, 255}) : Color{12, 14, 20, 255});
     if (on)
         for (int i = 0; i < 4; i++)
             DrawCube(vadd(p, {-.08f, .12f - i * .065f, .052f}), .40f - i * .055f, .018f, .006f, NC_CYAN);
     DrawCube(vadd(p, {0, -.37f, 0}), .08f, .28f, .08f, metal);
     DrawCube(vadd(p, {0, -.50f, 0}), .35f, .03f, .20f, metal);
+    DrawCube(vadd(p, {.31f, -.21f, .047f}), .025f, .012f, .008f, light);
 }
 void drawTower(Vector3 p, int d) {
     DrawCube(p, .27f, .52f, .49f, metal);
-    const bool on = workshopBooted(d);
-    DrawCube(vadd(p, {0, .15f, .254f}), .035f, .025f, .012f, on ? NC_GREEN : NC_RED);
+    DrawCube(vadd(p, {0, .15f, .254f}), .035f, .025f, .012f, workshopPowerLight(d));
     if (machines[d].panel) {
         DrawCube(vadd(p, {.145f, 0, 0}), .013f, .46f, .43f, {18, 28, 30, 255});
         for (int i = 0; i < 7; i++)
@@ -472,7 +656,8 @@ void drawTower(Vector3 p, int d) {
 
 void workshopReset() {
     mode = 0;
-    selected = scroll = current = chosenMonitor = chosenSlot = outletChoice = monitorPc = 0;
+    selected = scroll = current = chosenMonitor = chosenSlot = 0;
+    outletChoice = monitorOutletChoice = monitorPc = -1;
     chosenItem = Desk;
     note.clear();
     furniture.clear();
@@ -524,7 +709,19 @@ bool workshopDisplayOnline(int i) {
         return false;
     if (m.pc >= (int)machines.size())
         return false;
-    return workshopBooted(m.pc);
+    const auto &machine = machines[m.pc];
+    return machine.on && machine.outlet >= 0 && postReady(machine);
+}
+bool workshopDisplayBooted(int i) { return workshopDisplayOnline(i) && workshopBooted(displays[i].pc); }
+Color workshopPowerLight(int d) {
+    if (!valid(d) || d >= (int)machines.size() || machines[d].outlet < 0 || !machines[d].on)
+        return Shade(NC_DIM, .30f);
+    return workshopBooted(d) ? NC_GREEN : NC_AMBER;
+}
+Color workshopMonitorLight(int i) {
+    if (i < 0 || i >= (int)displays.size() || displays[i].outlet < 0 || !displays[i].on)
+        return Shade(NC_DIM, .30f);
+    return workshopDisplayOnline(i) ? NC_GREEN : NC_AMBER;
 }
 bool workshopIsOpen() { return mode != 0; }
 void workshopOpenView(const std::string &view) {
@@ -533,14 +730,68 @@ void workshopOpenView(const std::string &view) {
         setMode(m);
 }
 namespace {
-struct WorkshopLayout { float x, listWidth, diagramWidth; };
+struct PartZone {
+    int part;
+    float x, y, w, h;
+    const char *label;
+};
+const PartZone partZones[] = {
+    {Board, .04f, .02f, .92f, .12f, "BOARD"},   {CPU, .10f, .20f, .30f, .16f, "CPU"},
+    {Cooler, .10f, .39f, .30f, .13f, "COOLER"}, {RAM, .64f, .20f, .26f, .32f, "RAM"},
+    {NIC, .10f, .56f, .80f, .12f, "NIC"},       {SSD, .10f, .75f, .30f, .19f, "SSD"},
+    {PSU, .59f, .75f, .31f, .19f, "PSU"}};
+const int connectorParts[] = {ATX, CPUCable, SATAData, SATAPower, FanCable};
+const char *connectorLabels[] = {"ATX", "EPS", "SATA-D", "SATA-P", "FAN"};
+Rectangle boardRect(float x, float y, float width, float height) {
+    return {x + 20, y + 65, width - 40, height - 165};
+}
+Rectangle zoneRect(Rectangle b, PartZone p) {
+    return {b.x + b.width * p.x, b.y + b.height * p.y, b.width * p.w, b.height * p.h};
+}
+Rectangle connectorRect(Rectangle b, int i) {
+    const float w = (b.width - 8) / 3;
+    return {b.x + (i % 3) * (w + 4), b.y + b.height + 6 + (i / 3) * 24, w, 21};
+}
+Rectangle mapRect(float x, float y, float w, float h) { return {x + 20, y + 62, w - 40, h - 105}; }
+Vector2 toMap(Rectangle r, Vector3 p) {
+    return {r.x + (p.x + ROOM_HX) / (2 * ROOM_HX) * r.width,
+            r.y + (p.z + ROOM_HZ) / (2 * ROOM_HZ) * r.height};
+}
+void handleSchematicClick(Vector2 mouse, float x, float y, float width, float height) {
+    if (mode == 3 && pc(current)) {
+        Rectangle b = boardRect(x, y, width, height);
+        for (auto p : partZones)
+            if (CheckCollisionPointRec(mouse, zoneRect(b, p))) {
+                interactPart(current, p.part);
+                return;
+            }
+        for (int i = 0; i < 5; i++)
+            if (CheckCollisionPointRec(mouse, connectorRect(b, i))) {
+                interactPart(current, connectorParts[i]);
+                return;
+            }
+    } else if (mode == 2) {
+        Rectangle b = mapRect(x, y, width, height);
+        for (int i = 0; i < slotCount; i++) {
+            Vector2 p = toMap(b, slots[i]);
+            if (CheckCollisionPointRec(mouse, {p.x - 13, p.y - 12, 26, 24})) {
+                chosenSlot = i;
+                say(fmt("Выбрана ячейка %d.", i + 1));
+                return;
+            }
+        }
+    }
+}
+struct WorkshopLayout {
+    float x, listWidth, diagramWidth;
+};
 WorkshopLayout workshopLayout(int width) {
     const bool dual = width >= 1200;
     const float span = std::min(float(width - 40), dual ? 1400.f : 1000.f);
     const float diagram = dual ? std::min(360.f, span * .26f) : 0.f;
     return {(width - span) * .5f, span - (dual ? diagram + 20.f : 0.f), diagram};
 }
-}
+} // namespace
 void workshopUpdate() {
     if (IsKeyPressed(KEY_H)) {
         setMode(3);
@@ -590,7 +841,9 @@ void workshopUpdate() {
                 if (rows[i].action && rows[i].enabled)
                     rows[i].action();
             }
-        }
+        } else if (layout.diagramWidth > 0)
+            handleSchematicClick(m, x + layout.listWidth + 20, y, layout.diagramWidth,
+                                 std::min(500.f, float(h - 205)));
     }
     if (IsKeyPressed(KEY_ENTER) && rows[selected].action && rows[selected].enabled)
         rows[selected].action();
@@ -603,48 +856,57 @@ void drawWorkshopSchematic(float x, float y, float width, float height) {
         DrawStr(gFontBold, 19, "Схема системного блока", x + 14, y + 16, NC_WHITE);
         DrawStr(gFontReg, 14, m.panel ? "Крышка открыта" : "Крышка закрыта", x + 14, y + 44,
                 m.panel ? NC_GREEN : NC_DIM);
-        float px = x + 20, py = y + 76, pw = width - 40, ph = height - 130;
-        DrawRectangleRec({px, py, pw, ph}, m.parts[Board] ? Color{30, 71, 62, 255} : Color{32, 38, 47, 255});
-        DrawRectangleLinesEx({px, py, pw, ph}, 2, NC_DIM);
-        float side = pw * .25f, high = ph * .18f;
+        Rectangle board = boardRect(x, y, width, height);
+        DrawRectangleRec(board, m.parts[Board] ? Color{30, 71, 62, 255} : Color{32, 38, 47, 255});
+        DrawRectangleLinesEx(board, 2, NC_DIM);
         Color off{44, 52, 61, 255};
-        auto block = [&](int i, float dx, float dy, float bw, float bh, const char *label) {
-            Rectangle r{px + dx, py + dy, bw, bh};
-            DrawRectangleRec(r, m.parts[i] ? CABLE_PALETTE[i % 7] : off);
-            DrawRectangleLinesEx(r, 1, NC_DIM);
-            DrawStr(gFontBold, 13, label, r.x + 4, r.y + 4, m.parts[i] ? Color{12, 18, 24, 255} : NC_DIM);
-        };
-        block(CPU, pw * .11f, ph * .12f, side, high, "CPU");
-        if (m.parts[Cooler])
-            DrawCircleLines((int)(px + pw * .11f + side * .5f), (int)(py + ph * .12f + high * .5f),
-                            std::min(side, high) * .38f, {10, 30, 40, 255});
-        block(RAM, pw * .62f, ph * .12f, side, ph * .28f, "RAM");
-        block(NIC, pw * .12f, ph * .58f, pw * .7f, ph * .10f, "NIC");
-        block(SSD, pw * .12f, ph * .76f, side, ph * .16f, "SSD");
-        block(PSU, pw * .58f, ph * .76f, side, ph * .16f, "PSU");
         auto wire = [&](int i, Vector2 a, Vector2 b) {
             if (m.parts[i])
-                DrawLineEx({px + a.x * pw, py + a.y * ph}, {px + b.x * pw, py + b.y * ph}, 3,
+                DrawLineEx({board.x + a.x * board.width, board.y + a.y * board.height},
+                           {board.x + b.x * board.width, board.y + b.y * board.height}, 3,
                            CABLE_PALETTE[(i + 2) % 7]);
         };
-        wire(ATX, {.70f, .76f}, {.93f, .52f});
-        wire(CPUCable, {.70f, .76f}, {.37f, .20f});
-        wire(SATAData, {.08f, .50f}, {.24f, .76f});
-        wire(SATAPower, {.58f, .84f}, {.37f, .84f});
-        wire(FanCable, {.23f, .30f}, {.46f, .40f});
+        wire(ATX, {.74f, .75f}, {.93f, .52f});
+        wire(CPUCable, {.74f, .75f}, {.42f, .29f});
+        wire(SATAData, {.08f, .52f}, {.24f, .75f});
+        wire(SATAPower, {.59f, .84f}, {.4f, .84f});
+        wire(FanCable, {.25f, .52f}, {.47f, .44f});
+        for (auto p : partZones) {
+            Rectangle r = zoneRect(board, p);
+            bool installed = m.parts[p.part];
+            bool hovering = CheckCollisionPointRec(GetMousePosition(), r);
+            DrawRectangleRec(r, installed ? CABLE_PALETTE[p.part % 7] : off);
+            DrawRectangleLinesEx(r, hovering ? 2 : 1, hovering ? NC_WHITE : NC_DIM);
+            DrawStr(gFontBold, 11, p.label, r.x + 4, r.y + 4, installed ? Color{12, 18, 24, 255} : NC_DIM);
+        }
+        for (int i = 0; i < 5; i++) {
+            Rectangle r = connectorRect(board, i);
+            bool connected = m.parts[connectorParts[i]];
+            bool hovering = CheckCollisionPointRec(GetMousePosition(), r);
+            DrawRectangleRec(r, connected ? CABLE_PALETTE[(connectorParts[i] + 2) % 7] : off);
+            DrawRectangleLinesEx(r, hovering ? 2 : 1, hovering ? NC_WHITE : NC_DIM);
+            DrawStr(gFontBold, 11, connectorLabels[i], r.x + 4, r.y + 3,
+                    connected ? Color{12, 18, 24, 255} : NC_DIM);
+        }
+        DrawStr(gFontReg, 13, "Щелчок по детали или кабелю", x + 14, y + height - 45, NC_DIM);
         DrawStr(gFontReg, 15,
-                m.on && m.outlet >= 0 && fullyBooted(m) ? "POST: успешно" : "POST: выключен / не готов",
+                m.on && m.outlet >= 0
+                    ? (postReady(m) ? (fullyBooted(m) ? "POST/загрузка: успешно" : "POST: успешно / нет ОС")
+                                    : "POST: не пройден")
+                    : "Питание выключено",
                 x + 14, y + height - 35, NC_DIM);
     } else {
         DrawStr(gFontBold, 19, "План мастерской", x + 14, y + 16, NC_WHITE);
-        float px = x + 20, py = y + 62, pw = width - 40, ph = height - 105;
-        DrawRectangleLinesEx({px, py, pw, ph}, 2, NC_DIM);
-        auto mx = [&](float v) { return px + (v + ROOM_HX) / (2 * ROOM_HX) * pw; };
-        auto mz = [&](float v) { return py + (v + ROOM_HZ) / (2 * ROOM_HZ) * ph; };
+        Rectangle mr = mapRect(x, y, width, height);
+        DrawRectangleLinesEx(mr, 2, NC_DIM);
+        auto mx = [&](float v) { return toMap(mr, {v, 0, 0}).x; };
+        auto mz = [&](float v) { return toMap(mr, {0, 0, v}).y; };
         for (int i = 0; i < slotCount; i++) {
             Vector3 p = slots[i];
             Color color = i == chosenSlot ? NC_AMBER : NC_DIM;
             DrawRectangleLinesEx({mx(p.x) - 11, mz(p.z) - 10, 22, 20}, 2, color);
+            if (mode == 2 && nearPosition(p, placementReach))
+                DrawCircle((int)mx(p.x) + 8, (int)mz(p.z) - 7, 2, NC_GREEN);
             DrawStr(gFontBold, 12, std::to_string(i + 1), mx(p.x) - 4, mz(p.z) - 8, color);
         }
         for (auto &f : furniture)
@@ -727,7 +989,7 @@ void workshopDrawWorld() {
         if (pc(m.pc))
             drawWire(vadd(m.pos, {.1f, -.12f, 0}), gDevs[m.pc].body, {74, 84, 108, 255});
         if (i >= 2 && visible(m.pos, .7f))
-            drawMonitor(m.pos, workshopDisplayOnline(i));
+            drawMonitor(m.pos, workshopDisplayOnline(i), workshopDisplayBooted(i), workshopMonitorLight(i));
     }
     for (auto &f : furniture) {
         if (!visible(f.pos, 2.4f))
@@ -743,8 +1005,7 @@ void workshopDrawWorld() {
             drawTower(f.pos, f.dev);
         else if (f.type == Switch || f.type == Router) {
             DrawCube(vadd(f.pos, {0, 0, .4f}), 1.f, .17f, .27f, {40, 49, 60, 255});
-            DrawCube(vadd(f.pos, {-.46f, .03f, .54f}), .03f, .025f, .01f,
-                     workshopOnline(f.dev) ? NC_GREEN : NC_RED);
+            DrawCube(vadd(f.pos, {-.46f, .03f, .54f}), .03f, .025f, .01f, workshopPowerLight(f.dev));
         }
     }
 }
@@ -776,7 +1037,10 @@ int workshopTests() {
     check(!machines[d].parts[NIC] && stock[NIC] == 1, "remove NIC with case open and power removed");
     togglePart(d, NIC);
     check(machines[d].parts[NIC] && stock[NIC] == 0, "reinstall NIC from inventory");
+    check(!plugMachine(d, d), "live mains cannot be attached to open service case");
+    machines[d].panel = false;
     check(!plugMachine(d, displays[0].outlet), "reject occupied outlet");
+    check(!plugMachine(d, (int)outlets.size() - 1), "AC cable cannot cross entire room");
     check(plugMachine(d, d), "connect compatible outlet");
     setPower(d, true);
     check(workshopOnline(d), "restore network from physical power");
@@ -816,10 +1080,19 @@ int workshopTests() {
           "SATA data and power are independent");
     togglePart(pc1, SATAData);
     togglePart(pc1, NIC);
+    machines[pc1].panel = false;
     plugMachine(pc1, pc1);
     setPower(pc1, true);
     check(workshopDisplayReady(pc1) && !workshopOnline(pc1),
           "PC without NIC still displays but has no network");
+    unplugMachine(pc1);
+    machines[pc1].panel = true;
+    togglePart(pc1, SATAData);
+    machines[pc1].panel = false;
+    plugMachine(pc1, pc1);
+    setPower(pc1, true);
+    check(workshopDisplayReady(pc1) && !workshopBooted(pc1),
+          "POST/video available without bootable disk; OS remains unavailable");
     buildScene();
     // End-to-end workshop-to-Ethernet flow; no real sockets are touched.
     for (int i = 0; i < partCount; ++i)
@@ -828,10 +1101,13 @@ int workshopTests() {
         order(item);
     const Vector3 testPose = gPlayer.feet;
     gPlayer.feet = {0, 0, -1};
+    check(!serviceDevice(findDevice("pc1")), "remote maintenance is refused");
     collect();
     check(stock[PC] == 0 && delivered[PC] == 1, "delivery pickup refused from across the room");
     gPlayer.feet = {0, 0, 2.3f};
     collect();
+    tryPlace(Desk, 0);
+    check(occupant(0, Desk) < 0, "remote placement denied");
     check(placeItem(Rack, 1) && placeItem(Switch, 1) && !placeItem(Switch, 1) && !placeItem(Rack, 1),
           "rack requires a free placement and unique equipment slot");
     const bool placed = placeItem(Desk, 0) && placeItem(PC, 0) && placeItem(Monitor, 0);
@@ -857,10 +1133,11 @@ int workshopTests() {
         while (mac < (int)outlets.size() && outletUsed(mac))
             ++mac;
         const bool monPowered = plugDisplay(mon, mac);
-        displays[mon].pc = built;
+        check(!connectVideo(mon, findDevice("pc2")), "video output outside cable reach rejected");
+        const bool video = connectVideo(mon, built);
         displays[mon].on = monPowered;
         setPower(built, true);
-        check(powered && monPowered && workshopBooted(built) && workshopDisplayReady(built),
+        check(powered && monPowered && video && workshopBooted(built) && workshopDisplayReady(built),
               "new PC boots and drives connected, independently powered monitor");
         int pn = findPort(id.c_str(), "eth0");
         const bool wired =
@@ -966,7 +1243,10 @@ bool workshopRead(const std::string &line) {
                 }
                 m.parts[i] = bit;
             }
-            if (ok && (outlet < 0 || !outletUsed(outlet) || machines[index].outlet == outlet))
+            if (ok &&
+                (outlet < 0 || (compatibleAC(gDevs[index].body, outlet) &&
+                                (!outletUsed(outlet) || machines[index].outlet == outlet))) &&
+                !(m.panel && outlet >= 0))
                 machines[index] = m;
         }
     } else if (key == "workshop_monitor") {
@@ -977,7 +1257,9 @@ bool workshopRead(const std::string &line) {
             for (int i = 0; i < (int)displays.size(); i++)
                 if (i != index && d >= 0 && displays[i].pc == d)
                     used = true;
-            if (!used && (outlet < 0 || !outletUsed(outlet) || displays[index].outlet == outlet))
+            if (!used && (d == -1 || videoCompatible(index, d)) &&
+                (outlet < 0 || (compatibleAC(displays[index].pos, outlet) &&
+                                (!outletUsed(outlet) || displays[index].outlet == outlet))))
                 displays[index].outlet = outlet, displays[index].pc = d,
                 displays[index].on = on && outlet >= 0;
         }

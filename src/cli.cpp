@@ -537,7 +537,7 @@ void cmdShow(int dev, const std::vector<std::string>& tok, std::vector<NetLine>&
             const Port& p = gPorts[pi];
             if (!b.empty() && p.name != b) continue;
             any = true;
-            std::string state = !portAdminUp(pi) ? "administratively down" : (portHasCable(pi) ? "up" : "down");
+            std::string state = !portConfiguredUp(pi) ? "administratively down" : (portHasCable(pi) ? "up" : "down");
             out.push_back({fmt("%s is %s, line protocol is %s", p.name.c_str(), state.c_str(), portHasCable(pi) ? "up" : "down"),
                            portHasCable(pi) ? NC_GREEN : NC_AMBER});
             out.push_back({fmt("  %s", portCableText(pi).c_str()), NC_WHITE});
@@ -580,7 +580,7 @@ void cmdShow(int dev, const std::vector<std::string>& tok, std::vector<NetLine>&
                 for (int pi : gDevs[dev].ports) {
                     const Port& p = gPorts[pi];
                     std::string ip = p.ip ? ipStrCidr(p.ip, p.mask) : (p.dhcp ? "DHCP" : "unassigned");
-                    std::string st = !portAdminUp(pi) ? "admin-down" : "up";
+                    std::string st = !portConfiguredUp(pi) ? "admin-down" : (portHasCable(pi) ? "up" : "down");
                     std::string pr = portHasCable(pi) ? "up" : "down";
                     std::string m = p.dhcp ? "DHCP" : (p.ip ? "manual" : "unset");
                     out.push_back({fmt("%s %-21s %-7s %-9s %-7s %s", padRight(p.name, 10).c_str(), padRight(ip, 21).c_str(),
@@ -720,34 +720,6 @@ int poolIfacePort(int dev, const CliSession& ss) {
     return ss.dhcpPort;
 }
 
-bool poolParseHost(int pi, const std::string& tok, int& host, std::string& err) {
-    const Port& sp = gPorts[pi];
-    if (!sp.ip || !sp.mask || ~sp.mask <= 1u) {
-        err = "Сначала настройте пригодную IPv4-подсеть интерфейса.";
-        return false;
-    }
-    const uint32_t limit = std::min(254u, ~sp.mask - 1u);
-    uint32_t ip = 0, value = 0;
-    if (parseIpv4(tok, ip)) {
-        if (!inSubnet(sp.ip, sp.mask, ip) || !isUsableHost(ip,sp.mask)) {
-            err = fmt("Адрес %s не входит в диапазон хостов %s.",tok.c_str(),ipStrCidr(sp.ip,sp.mask).c_str());
-            return false;
-        }
-        value = ip & ~sp.mask;
-    } else {
-        if (tok.empty() || tok.size() > 3) { err = "Неверный номер хоста."; return false; }
-        for (char c : tok)
-            if (!isdigit((unsigned char)c)) { err = "Неверный номер хоста."; return false; }
-        value = (uint32_t)atoi(tok.c_str());
-    }
-    if (value < 1u || value > limit) {
-        err = fmt("Номер хоста в данном учебном пуле: от 1 до %u.",limit);
-        return false;
-    }
-    host = (int)value;
-    return true;
-}
-
 void execDhcpPool(int dev, const std::vector<std::string>& tok,
                   std::vector<NetLine>& out, bool& wantClear, bool& wantClose) {
     CliSession& ss = sess(dev);
@@ -788,7 +760,7 @@ void execDhcpPool(int dev, const std::vector<std::string>& tok,
     if (cmd == "range") {
         if (tok.size() < 3) { out.push_back({"Использование: range <начало> <конец>   например: range 150 180", NC_DIM}); return; }
         int a = 0, b = 0; std::string err;
-        if (!poolParseHost(pi, tok[1], a, err) || !poolParseHost(pi, tok[2], b, err)) { out.push_back({err, NC_RED}); return; }
+        if (!dhcpParseHost(pi, tok[1], a, err) || !dhcpParseHost(pi, tok[2], b, err)) { out.push_back({err, NC_RED}); return; }
         if (a > b) { out.push_back({"Начало диапазона больше конца.", NC_RED}); return; }
         pool.startHost = a; pool.endHost = b;
         changed(fmt("Пул %s: диапазон %s–%s.", sp.name.c_str(), std::to_string(a).c_str(), std::to_string(b).c_str()));
@@ -852,9 +824,9 @@ void execDhcpPool(int dev, const std::vector<std::string>& tok,
             return;
         }
         int a = 0, b = 0; std::string err;
-        if (!poolParseHost(pi, tok[base], a, err)) { out.push_back({err, NC_RED}); return; }
+        if (!dhcpParseHost(pi, tok[base], a, err)) { out.push_back({err, NC_RED}); return; }
         b = a;
-        if (tok.size() > base + 1 && !poolParseHost(pi, tok[base + 1], b, err)) { out.push_back({err, NC_RED}); return; }
+        if (tok.size() > base + 1 && !dhcpParseHost(pi, tok[base + 1], b, err)) { out.push_back({err, NC_RED}); return; }
         if (a > b) std::swap(a, b);
         if (neg) {
             pool.excludedHosts.erase(std::remove_if(pool.excludedHosts.begin(), pool.excludedHosts.end(),

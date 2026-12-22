@@ -125,7 +125,7 @@ int runLegacyTests() {
     o = run1("pc2", "ip set eth0 192.168.20.50/24");
     check("смена IP на PC-2 + предупреждение о шлюзе", has(o, "назначен IP 192.168.20.50/24") && has(o, "Внимание"), o);
     o = run1("pc1", "ping 192.168.20.50");
-    check("PC-1 пингует PC-2 после смены IP", has(o, "TTL=63") && has(o, "R-1 → SW-1 → PC-2"), o);
+    check("PC-2 не возвращает ответ до смены шлюза", has(o, "Запрос доставлен, но ответ не вернулся") && has(o, "не входит в подсеть"), o);
     o = run1("pc2", "ping 192.168.10.11");
     check("старый шлюз вне подсети", has(o, "не входит в подсеть"), o);
     o = run1("pc2", "ip gw eth0 192.168.20.1");
@@ -395,10 +395,11 @@ int runSelfTests() {
     const int network = networkExtraTests();
     const int hardware = workshopTests();
     const int settings = settingsTests();
+    const int apps = uiLogicTests();
     fs::remove(gConfigPath, ec);
     fs::remove(dir, ec);
     gConfigPath = prior;
-    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, settings=%d\n",
-                legacy, network, hardware, settings);
-    return (legacy || network || hardware || settings) ? 1 : 0;
+    std::printf("Suite failures: regression=%d, network=%d, workshop=%d, settings=%d, apps=%d\n",
+                legacy, network, hardware, settings, apps);
+    return (legacy || network || hardware || settings || apps) ? 1 : 0;
 }

@@ -162,11 +162,14 @@ int physPort(int pi) {
     return p;
 }
 
-bool portAdminUp(int pi) {
+bool portConfiguredUp(int pi) {
     if (pi < 0 || pi >= (int)gPorts.size()) return false;
     const Port& p = gPorts[pi];
-    if (!p.enabled || !workshopOnline(p.dev)) return false;
-    return p.parent < 0 ? true : portAdminUp(p.parent);
+    if (!p.enabled) return false;
+    return p.parent < 0 ? true : portConfiguredUp(p.parent);
+}
+bool portAdminUp(int pi) {
+    return portConfiguredUp(pi) && workshopOnline(gPorts[pi].dev);
 }
 
 bool portHasCable(int pi) {
@@ -181,12 +184,14 @@ bool portHasCable(int pi) {
 std::string portCableText(int pi) {
     if (pi < 0 || pi >= (int)gPorts.size()) return "?";
     const Port& p = gPorts[pi];
-    if (!portAdminUp(pi)) return "административно выключен (shutdown)";
+    if (!portConfiguredUp(pi)) return "административно выключен (shutdown)";
+    if (!workshopOnline(p.dev)) return "нет питания или сетевой адаптер не готов";
     int ph = physPort(pi);
+    if (ph < 0 || ph >= (int)gPorts.size()) return "?";
     int l = gPorts[ph].link;
-    if (l < 0) return "кабель не подключён";
-    if (!gPorts[l].enabled) return "кабель не подключён";
+    if (l < 0 || l >= (int)gPorts.size()) return "кабель не подключён";
     std::string s = fmt("кабель → %s · %s", gDevs[gPorts[l].dev].label.c_str(), gPorts[l].name.c_str());
+    if (!portAdminUp(l)) s += " · нет линка (питание / shutdown на другом конце)";
     if (p.dot1q > 0) s += fmt(" · dot1Q %d", p.dot1q);
     return s;
 }
@@ -305,6 +310,35 @@ bool parseMaskSpec(const std::string& spec, uint32_t& mask) {
     mask = ipMaskFromPrefix(pref);
     return true;
 }
+bool dhcpParseHost(int pi, const std::string& tok, int& host, std::string& err) {
+    if (pi < 0 || pi >= (int)gPorts.size()) { err = "Нет интерфейса."; return false; }
+    const Port& sp = gPorts[pi];
+    if (!sp.ip || !sp.mask || ~sp.mask <= 1u) {
+        err = "Сначала настройте пригодную IPv4-подсеть интерфейса.";
+        return false;
+    }
+    const uint32_t limit = std::min(254u, ~sp.mask - 1u);
+    uint32_t ip = 0, value = 0;
+    if (parseIpv4(tok, ip)) {
+        if (!inSubnet(sp.ip, sp.mask, ip) || !isUsableHost(ip,sp.mask)) {
+            err = fmt("Адрес %s не входит в диапазон хостов %s.",tok.c_str(),ipStrCidr(sp.ip,sp.mask).c_str());
+            return false;
+        }
+        value = ip & ~sp.mask;
+    } else {
+        if (tok.empty() || tok.size() > 3) { err = "Неверный номер хоста."; return false; }
+        for (char c : tok)
+            if (!isdigit((unsigned char)c)) { err = "Неверный номер хоста."; return false; }
+        value = (uint32_t)atoi(tok.c_str());
+    }
+    if (value < 1u || value > limit) {
+        err = fmt("Номер хоста в данном учебном пуле: от 1 до %u.",limit);
+        return false;
+    }
+    host = (int)value;
+    return true;
+}
+
 bool isUsableHost(uint32_t ip, uint32_t mask) {
     uint32_t net = ip & mask;
     uint32_t bcast = net | ~mask;
@@ -776,6 +810,10 @@ bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<N
         return false;
     }
     Port& p = gPorts[portIdx];
+    if (p.dhcp) {
+        out.push_back({fmt("Интерфейс %s в режиме авто (DHCP). Сначала переключи на «вручную»: ip manual %s", p.name.c_str(), p.name.c_str()), NC_AMBER});
+        return false;
+    }
     if (strLower(gwSpec) == "none" || gwSpec == "0") {
         p.gw = 0;
         out.push_back({fmt("%s: шлюз по умолчанию удалён.", p.name.c_str()), NC_GREEN});
@@ -784,10 +822,6 @@ bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<N
     uint32_t gw = 0;
     if (!parseIpv4(gwSpec, gw)) {
         out.push_back({fmt("Неверный IP шлюза '%s'.", gwSpec.c_str()), NC_RED});
-        return false;
-    }
-    if (p.dhcp) {
-        out.push_back({fmt("Интерфейс %s в режиме авто (DHCP). Сначала переключи на «вручную»: ip manual %s", p.name.c_str(), p.name.c_str()), NC_AMBER});
         return false;
     }
     if (!p.ip) {
@@ -963,9 +997,12 @@ void appendPorts(std::vector<int>& dst, const std::vector<int>& seg) {
 }
 }  // namespace
 
-RouteTrace ipTrace(int srcDev, uint32_t target) {
+static RouteTrace ipTraceForward(int srcDev, uint32_t target) {
     RouteTrace tr;
     tr.target = target;
+    if (target == 0 || (target >> 24) >= 224) {
+        tr.message = "Недопустимый IPv4-адрес назначения."; return tr;
+    }
     if (srcDev < 0 || srcDev >= (int)gDevs.size()) { tr.message = "Устройство не найдено."; return tr; }
     if (!workshopOnline(srcDev)) { tr.message = "Устройство обесточено или неисправно."; return tr; }
     const DeviceInfo& S = gDevs[srcDev];
@@ -973,7 +1010,7 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
     // 0) собственный адрес
     for (int pi : S.ports) {
         if (gPorts[pi].ip == target && portAdminUp(pi)) {
-            tr.ok = true; tr.local = true; tr.ttl = 64; tr.finalDev = srcDev;
+            tr.ok = true; tr.local = true; tr.ttl = 64; tr.finalDev = srcDev; tr.sourceIp = target;
             tr.devs.push_back(srcDev);
             return tr;
         }
@@ -1010,6 +1047,17 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
         const bool isRouter = devIsRouter(curDev);
         const bool atSource = (curDev == srcDev);
         const std::string fromIp = (routerEntryIp ? ipStr(routerEntryIp) : std::string("?"));
+
+        // A routed packet addressed to any local interface of the receiving
+        // router is delivered locally instead of forwarded back out.
+        if (!atSource) {
+            for (int pi : D.ports) {
+                if (gPorts[pi].ip == target && portAdminUp(pi)) {
+                    tr.ok = true; tr.finalDev = curDev; tr.ttl = 64 - routerHops;
+                    return tr;
+                }
+            }
+        }
 
         int egress = -1;
         uint32_t nextHop = 0;
@@ -1065,6 +1113,7 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
         }
 
         const Port& ep = gPorts[egress];
+        if (atSource) tr.sourceIp = ep.ip;
         // проверка шлюза у оконечного устройства
         if (!isRouter && !connected && !inSubnet(ep.ip, ep.mask, ep.gw)) {
             tr.message = fmt("Шлюз %s не входит в подсеть интерфейса %s (%s).", ipStr(ep.gw).c_str(), ep.name.c_str(), ipStrCidr(ep.ip, ep.mask).c_str());
@@ -1158,11 +1207,24 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
         }
         if (devIsIsp(gwDev)) {
             // пакет дошёл до шлюза провайдера: внутренние адреса он не обслуживает, внешние — да
-            bool internal = !findPortsByIp(target).empty() && nextHop != target;
+            // The ISP is an abstract public Internet endpoint. Do not treat
+            // an unreachable lab/private address as an Internet host.
+            const uint32_t a = target >> 24, b = (target >> 16) & 255u;
+            bool internal = a == 0 || a == 10 || a == 127 || a >= 224 ||
+                            (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ||
+                            (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+            for (const Port& p : gPorts) {
+                if (p.ip == target || (p.dhcp && p.leaseIp == target && p.leaseUntil > gTime)) {
+                    internal = true; break;
+                }
+            }
             if (!internal) {
                 tr.ok = true; tr.internet = true; tr.finalDev = gwDev; tr.ttl = 64 - routerHops;
                 return tr;
             }
+            tr.message = "ISP не может доставить пакет к внутреннему или зарезервированному адресу.";
+            tr.hint = "Проверь локальный маршрут, VLAN, питание и адрес назначения.";
+            return tr;
         }
         if (!devIsRouter(gwDev)) {
             if (!isRouter)
@@ -1181,6 +1243,25 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
     }
     tr.message = fmt("Не удалось построить маршрут до %s.", ipStr(target).c_str());
     return tr;
+}
+
+RouteTrace ipTrace(int srcDev, uint32_t target) {
+    RouteTrace forward = ipTraceForward(srcDev,target);
+    // Internet service is abstracted by the ISP: return delivery is a
+    // scenario assumption, not an actual route to an external server.
+    if (!forward.ok || forward.local || forward.internet) return forward;
+    RouteTrace reply = ipTraceForward(forward.finalDev,forward.sourceIp);
+    if (!reply.ok || reply.finalDev != srcDev || reply.internet) {
+        forward.ok = false;
+        forward.returnFailed = true;
+        forward.message = "Запрос доставлен, но ответ не вернулся: " +
+                          (reply.message.empty() ? std::string("нет обратного маршрута.") : reply.message);
+        forward.hint = reply.hint.empty() ? "Проверь шлюз назначения и обратный маршрут." : reply.hint;
+        return forward;
+    }
+    forward.ttl = reply.ttl;
+    appendPorts(forward.ports,reply.ports);
+    return forward;
 }
 
 void portTrafficKick(const std::vector<int>& ports, double duration) {

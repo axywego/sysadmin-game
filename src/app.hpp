@@ -12,3 +12,5 @@ inline std::vector<Toast> gToasts;
 
 void addToast(const std::string& text, Color color);
 void updateInteraction();     // клавиши мира: порты, F, ноутбук, справка
+
+void gameInputTick(float dt);
