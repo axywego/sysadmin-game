@@ -1,5 +1,6 @@
 // player.cpp — камера от первого лица, движение, коллизии и выбор цели под прицелом.
 #include "player.hpp"
+#include "settings.hpp"
 #include "world.hpp"
 #include "ui.hpp"
 
@@ -13,7 +14,7 @@ Camera3D playerCamera() {
     cam.position = {gPlayer.feet.x, EYE + sinf(gPlayer.bobT) * 0.018f * gPlayer.bobAmp, gPlayer.feet.z};
     cam.target = vadd(cam.position, playerForward());
     cam.up = {0, 1, 0};
-    cam.fovy = 80.0f; // 70
+    cam.fovy = settingsFov();
     cam.projection = CAMERA_PERSPECTIVE;
     return cam;
 }
@@ -41,8 +42,8 @@ void playerUpdate(float dt, bool allowLook, bool allowMove) {
         // После выхода из окна с курсором DisableCursor() переставляет указатель в центр —
         // первый кадр даёт огромную дельту. Гасим её по времени, а не по числу кадров.
         if (GetTime() >= gPlayer.lookResumeAt) {
-            gPlayer.yaw += md.x * SENS;
-            gPlayer.pitch = std::max(-1.35f, std::min(1.35f, gPlayer.pitch - md.y * SENS));
+            gPlayer.yaw += md.x * settingsSensitivity();
+            gPlayer.pitch = std::max(-1.35f, std::min(1.35f, gPlayer.pitch - md.y * settingsSensitivity()));
         }
     }
     bool moving = false;
@@ -50,12 +51,12 @@ void playerUpdate(float dt, bool allowLook, bool allowMove) {
         Vector3 fwdH = {sinf(gPlayer.yaw), 0.0f, -cosf(gPlayer.yaw)};
         Vector3 rgtH = {cosf(gPlayer.yaw), 0.0f,  sinf(gPlayer.yaw)};
         Vector3 mv{};
-        if (IsKeyDown(KEY_W)) mv = vadd(mv, fwdH);
-        if (IsKeyDown(KEY_S)) mv = vsub(mv, fwdH);
-        if (IsKeyDown(KEY_D)) mv = vadd(mv, rgtH);
-        if (IsKeyDown(KEY_A)) mv = vsub(mv, rgtH);
+        if (IsKeyDown(settingsKey(GameAction::Forward))) mv = vadd(mv, fwdH);
+        if (IsKeyDown(settingsKey(GameAction::Back))) mv = vsub(mv, fwdH);
+        if (IsKeyDown(settingsKey(GameAction::Right))) mv = vadd(mv, rgtH);
+        if (IsKeyDown(settingsKey(GameAction::Left))) mv = vsub(mv, rgtH);
 
-        float speed = IsKeyDown(KEY_LEFT_SHIFT) ? 4.9f : 2.8f;
+        float speed = IsKeyDown(settingsKey(GameAction::Sprint)) ? 4.9f : 2.8f;
         float len = sqrtf(mv.x * mv.x + mv.z * mv.z);
         if (len > 0.001f) {
             float k = speed * dt / len;
@@ -79,6 +80,7 @@ int pickHover(const Camera3D& cam, Vector3 fwd) {
     int bestIdx = -1;
     for (int i = 0; i < (int)gPorts.size(); i++) {
         const Port& p = gPorts[i];
+        if (p.dev < 0 || p.parent >= 0) continue;
         Vector3 rel = vsub(p.pos, cam.position);
         float d = vlen(rel);
         if (d > REACH) continue;
@@ -102,20 +104,19 @@ int pickHoverDevice(const Camera3D& cam, Vector3 fwd, int hoverPort) {
     int bestDev = -1;
     for (int di = 0; di < (int)gDevs.size(); di++) {
         const DeviceInfo& d = gDevs[di];
-        std::vector<Vector3> pts;
-        pts.push_back(d.labelPos);
-        pts.push_back(d.body);
-        for (int pi : d.ports) pts.push_back(gPorts[pi].pos);
-        for (const Vector3& p : pts) {
+        auto consider = [&](Vector3 p) {
             Vector3 rel = vsub(p, cam.position);
             float dist = vlen(rel);
-            if (dist > REACH + 0.7f) continue;
-            if (vdot(rel, fwd) < 0.25f) continue;
+            if (dist > REACH + 0.7f) return;
+            if (vdot(rel, fwd) < 0.25f) return;
             Vector2 sp = GetWorldToScreen(p, cam);
             float dx = sp.x - c.x, dy = sp.y - c.y;
             float dsq = dx * dx + dy * dy;
             if (dsq < best) { best = dsq; bestDev = di; }
-        }
+        };
+        consider(d.labelPos);
+        consider(d.body);
+        for (int pi : d.ports) if (pi >= 0 && pi < (int)gPorts.size() && gPorts[pi].dev >= 0 && gPorts[pi].parent < 0) consider(gPorts[pi].pos);
     }
     return bestDev;
 }

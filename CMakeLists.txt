@@ -1,0 +1,64 @@
+cmake_minimum_required(VERSION 3.28)
+project(SysAdminGame VERSION 0.5.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Prefer a locally installed raylib; otherwise build a fixed release.
+find_package(raylib 5.5 QUIET CONFIG)
+if(TARGET raylib::raylib AND NOT TARGET raylib)
+    add_library(raylib ALIAS raylib::raylib)
+endif()
+if(NOT TARGET raylib)
+    include(FetchContent)
+    set(BUILD_EXAMPLES OFF CACHE BOOL "Build raylib examples" FORCE)
+    set(BUILD_GAMES OFF CACHE BOOL "Build raylib games" FORCE)
+    FetchContent_Declare(raylib
+        URL https://codeload.github.com/raysan5/raylib/tar.gz/refs/tags/5.5
+        URL_HASH SHA256=aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        EXCLUDE_FROM_ALL
+    )
+    FetchContent_MakeAvailable(raylib)
+endif()
+
+# Main game and its independent simulation / presentation modules.
+file(GLOB extra_sources CONFIGURE_DEPENDS
+    "src/workshop*.cpp" "src/settings*.cpp" "src/*_tests.cpp")
+add_executable(sao
+    main.cpp
+    src/network.cpp src/cli.cpp src/config.cpp src/tickets.cpp
+    src/world.cpp src/player.cpp src/app.cpp src/ui.cpp src/laptop.cpp src/selftest.cpp
+    ${extra_sources}
+)
+target_include_directories(sao PRIVATE src)
+target_link_libraries(sao PRIVATE raylib)
+if(MSVC)
+    target_compile_options(sao PRIVATE /W3 /utf-8 /permissive-)
+else()
+    target_compile_options(sao PRIVATE -Wall -Wextra)
+endif()
+
+add_custom_command(TARGET sao POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${PROJECT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:sao>/assets"
+    COMMENT "Copying game assets next to executable"
+)
+# Keep a shared, imported raylib DLL beside the game if the package provides one.
+get_target_property(raylib_type raylib TYPE)
+if(WIN32 AND raylib_type STREQUAL "SHARED_LIBRARY")
+    add_custom_command(TARGET sao POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:raylib>" "$<TARGET_FILE_DIR:sao>"
+    )
+    install(FILES "$<TARGET_FILE:raylib>" DESTINATION .)
+endif()
+install(TARGETS sao RUNTIME DESTINATION .)
+install(DIRECTORY assets DESTINATION .)
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME sao.selftest COMMAND sao --selftest)
+    set_tests_properties(sao.selftest PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:sao>" TIMEOUT 90)
+endif()

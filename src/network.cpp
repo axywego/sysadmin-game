@@ -2,6 +2,9 @@
 // DHCP, статические маршруты, ping-трассировка и DNS.
 // Пользовательские команды (CLI) живут в cli.cpp, сохранение конфига — в config.cpp.
 #include "network.hpp"
+#include "workshop.hpp"
+#include <unordered_map>
+#include <unordered_set>
 
 // ═══════════════════════════ ТОПОЛОГИЯ ═══════════════════════════
 int findDevice(const char* id) {
@@ -42,7 +45,7 @@ int addPort(const char* devId, const char* name, Vector3 pos, Vector3 normal) {
 
 int addSubif(int dev, int parentPort, const std::string& name, int dot1q) {
     if (dev < 0 || dev >= (int)gDevs.size()) return -1;
-    if (parentPort < 0 || parentPort >= (int)gPorts.size()) return -1;
+    if (parentPort < 0 || parentPort >= (int)gPorts.size() || gPorts[parentPort].dev != dev || dot1q < 1 || dot1q > 4094) return -1;
     if (gPorts[parentPort].parent >= 0) return -1;         // только поверх физического
     int dup = findDevPortByName(dev, name);
     if (dup >= 0) return dup;
@@ -59,7 +62,7 @@ int addSubif(int dev, int parentPort, const std::string& name, int dot1q) {
 }
 
 void removeSubif(int dev, int portIdx) {
-    if (dev < 0 || portIdx < 0 || portIdx >= (int)gPorts.size()) return;
+    if (dev < 0 || dev >= (int)gDevs.size() || portIdx < 0 || portIdx >= (int)gPorts.size() || gPorts[portIdx].dev != dev) return;
     if (gPorts[portIdx].parent < 0) return;
     gDevs[dev].ports.erase(std::remove(gDevs[dev].ports.begin(), gDevs[dev].ports.end(), portIdx), gDevs[dev].ports.end());
     gPorts.erase(gPorts.begin() + portIdx);
@@ -87,7 +90,7 @@ int findDevPortByName(int dev, const std::string& name) {
 }
 
 bool connectPorts(int a, int b, int colorIdx) {
-    if (a < 0 || b < 0 || a == b) return false;
+    if (a < 0 || b < 0 || a >= (int)gPorts.size() || b >= (int)gPorts.size() || a == b) return false;
     if (gPorts[a].parent >= 0 || gPorts[b].parent >= 0) return false;
     if (gPorts[a].link >= 0 || gPorts[b].link >= 0) return false;
     int ci = (colorIdx >= 0) ? colorIdx : gNextColor++;
@@ -103,7 +106,7 @@ bool connectByName(const char* devA, const char* portA, const char* devB, const 
 }
 
 void disconnectPort(int a) {
-    if (a < 0) return;
+    if (a < 0 || a >= (int)gPorts.size()) return;
     int b = gPorts[a].link;
     if (b < 0) return;
     gPorts[a].link = -1;
@@ -112,7 +115,7 @@ void disconnectPort(int a) {
 }
 
 std::string portTitle(int i) {
-    if (i < 0) return "?";
+    if (i < 0 || i >= (int)gPorts.size()) return "?";
     return gDevs[gPorts[i].dev].label + " · " + gPorts[i].name;
 }
 
@@ -126,6 +129,9 @@ void setNetCfg(const char* devId, const char* portName, const char* ip, int pref
     gPorts[pi].mask = ipMaskFromPrefix(prefix);
     gPorts[pi].gw = g;
     gPorts[pi].dhcp = false;
+    gPorts[pi].leaseIp = gPorts[pi].leaseDns = 0;
+    gPorts[pi].leaseUntil = gPorts[pi].renewAt = 0;
+    gPorts[pi].leaseServer = -1;
 }
 
 int cableCount() {
@@ -159,7 +165,7 @@ int physPort(int pi) {
 bool portAdminUp(int pi) {
     if (pi < 0 || pi >= (int)gPorts.size()) return false;
     const Port& p = gPorts[pi];
-    if (!p.enabled) return false;
+    if (!p.enabled || !workshopOnline(p.dev)) return false;
     return p.parent < 0 ? true : portAdminUp(p.parent);
 }
 
@@ -169,7 +175,7 @@ bool portHasCable(int pi) {
     if (ph < 0 || ph >= (int)gPorts.size()) return false;
     int l = gPorts[ph].link;
     if (l < 0 || l >= (int)gPorts.size()) return false;
-    return gPorts[l].enabled;
+    return portAdminUp(l);
 }
 
 std::string portCableText(int pi) {
@@ -302,7 +308,8 @@ bool parseMaskSpec(const std::string& spec, uint32_t& mask) {
 bool isUsableHost(uint32_t ip, uint32_t mask) {
     uint32_t net = ip & mask;
     uint32_t bcast = net | ~mask;
-    return ip != net && ip != bcast;
+    const uint32_t first = ip >> 24;
+    return first > 0 && first != 127 && first < 224 && ip != net && ip != bcast;
 }
 
 // ═══════════════════════════ L2: ПУТИ ЧЕРЕЗ СВИТЧИ (VLAN / TRUNK) ═══════════════════════════
@@ -349,7 +356,8 @@ bool l2FindPath(int fromPort, int toPort, std::vector<int>* outPorts) {
     const int dstTag   = gPorts[toPort].dot1q;
     const int n = (int)gPorts.size();
 
-    std::vector<int> prev((size_t)n * VLAN_TAGS, -2);
+    std::unordered_map<int,int> prev;
+    prev.reserve(n * 2);
     std::vector<int> q;
     q.reserve(n * 4);
     const int startKey = l2Key(pf, startTag);
@@ -361,9 +369,9 @@ bool l2FindPath(int fromPort, int toPort, std::vector<int>* outPorts) {
         const int key = q[qi];
         const int p = key / VLAN_TAGS, tag = key % VLAN_TAGS;
         const Port& pp = gPorts[p];
-        if (!pp.enabled || pp.link < 0) continue;
+        if (!portHasCable(p)) continue;
         const int v = pp.link;
-        if (!gPorts[v].enabled) continue;
+        if (!portAdminUp(v)) continue;
         // кадр дошёл по кабелю до порта v
         if (v == pt && tag == dstTag) { found = key; break; }
         const int dv = gPorts[v].dev;
@@ -372,13 +380,11 @@ bool l2FindPath(int fromPort, int toPort, std::vector<int>* outPorts) {
         if (!swClassify(gPorts[v], tag, vlan)) continue;
         for (int r : gDevs[dv].ports) {
             const Port& rp = gPorts[r];
-            if (r == v || rp.parent >= 0 || !rp.enabled || rp.link < 0) continue;
-            if (!gPorts[rp.link].enabled) continue;
+            if (r == v || rp.parent >= 0 || !portHasCable(r)) continue;
             int outTag = 0;
             if (!swEmit(rp, vlan, outTag)) continue;
             int nk = l2Key(r, outTag);
-            if (prev[nk] != -2) continue;
-            prev[nk] = key;
+            if (!prev.emplace(nk, key).second) continue;
             q.push_back(nk);
         }
     }
@@ -420,32 +426,31 @@ void l2Reachable(int fromPort, std::vector<int>& outPorts) {
     const int startTag = gPorts[fromPort].dot1q;
     const int srcDev = gPorts[fromPort].dev;
     const int n = (int)gPorts.size();
-    std::vector<char> seen((size_t)n * VLAN_TAGS, 0);
+    std::unordered_set<int> seen;
+    seen.reserve(n * 2);
     std::vector<int> q;
     const int startKey = l2Key(pf, startTag);
-    seen[startKey] = 1;
+    seen.insert(startKey);
     q.push_back(startKey);
 
     for (size_t qi = 0; qi < q.size(); qi++) {
         const int key = q[qi];
         const int p = key / VLAN_TAGS, tag = key % VLAN_TAGS;
         const Port& pp = gPorts[p];
-        if (!pp.enabled || pp.link < 0) continue;
+        if (!portHasCable(p)) continue;
         const int v = pp.link;
-        if (!gPorts[v].enabled) continue;
+        if (!portAdminUp(v)) continue;
         const int dv = gPorts[v].dev;
         if (devIsSwitch(dv)) {
             int vlan = 0;
             if (!swClassify(gPorts[v], tag, vlan)) continue;
             for (int r : gDevs[dv].ports) {
                 const Port& rp = gPorts[r];
-                if (r == v || rp.parent >= 0 || !rp.enabled || rp.link < 0) continue;
-                if (!gPorts[rp.link].enabled) continue;
+                if (r == v || rp.parent >= 0 || !portHasCable(r)) continue;
                 int outTag = 0;
                 if (!swEmit(rp, vlan, outTag)) continue;
                 int nk = l2Key(r, outTag);
-                if (seen[nk]) continue;
-                seen[nk] = 1;
+                if (!seen.insert(nk).second) continue;
                 q.push_back(nk);
             }
             continue;
@@ -481,8 +486,8 @@ struct DhcpOffer {
 };
 
 int poolLastHost(uint32_t mask) {
-    int maxHost = (int)(~mask & 0xFFFFFFFFu) - 1;
-    return std::max(1, std::min(254, maxHost));
+    const uint32_t hosts = ~mask;
+    return hosts > 1 ? (int)std::min(254u, hosts - 1) : 0;
 }
 
 DhcpPool defaultPool(const std::string& iface) {
@@ -509,10 +514,14 @@ DhcpOffer dhcpFindOffer(int clientPort, uint32_t preferIp) {
         DhcpPool poolStored;
         const DhcpPool* pp = dhcpFindPool(sd, s);
         const DhcpPool& pool = pp ? *pp : (poolStored = defaultPool(sp.name));
-        int lastHost = poolLastHost(sp.mask);
-        int hs = std::max(1, std::min(pool.startHost, lastHost));
-        int he = std::max(hs, std::min(pool.endHost, lastHost));
-        (void)lastHost;
+        const uint32_t gateway = pool.gw ? pool.gw : sp.ip;
+        const uint32_t dns = pool.dns ? pool.dns : sp.ip;
+        if (!inSubnet(sp.ip, sp.mask, gateway) || !isUsableHost(gateway,sp.mask) ||
+            (dns >> 24) == 0 || (dns >> 24) == 127 || (dns >> 24) >= 224) continue;
+        // Numeric limits are shared with displayed and saved CLI range.
+        uint32_t first = 0, last = 0;
+        if (!dhcpRangeBounds(sp.ip, sp.mask, pool, first, last)) continue;
+        const int hs = (int)(first & ~sp.mask), he = (int)(last & ~sp.mask);
 
         auto excluded = [&](int host) {
             return std::find(pool.excludedHosts.begin(), pool.excludedHosts.end(), host) != pool.excludedHosts.end();
@@ -520,8 +529,13 @@ DhcpOffer dhcpFindOffer(int clientPort, uint32_t preferIp) {
         auto freeOn = [&](uint32_t cand, int host) {
             if (host < hs || host > he || excluded(host)) return false;
             if (!inSubnet(cand, sp.mask, sp.ip) || cand == sp.ip || !isUsableHost(cand, sp.mask)) return false;
-            for (int i = 0; i < (int)gPorts.size(); i++)
-                if (i != clientPort && gPorts[i].ip == cand) return false;
+            if (cand == gateway || cand == pool.dns) return false;
+            for (int i = 0; i < (int)gPorts.size(); i++) {
+                if (i == clientPort) continue;
+                const Port& other = gPorts[i];
+                if (other.ip == cand ||
+                    (other.dhcp && other.leaseIp == cand && other.leaseUntil > gTime)) return false;
+            }
             return true;
         };
         // при обновлении старая аренда сохраняется, если она всё ещё в этом пуле и свободна
@@ -552,41 +566,77 @@ void dhcpLogEvent(int dev, const std::string& text) {
     if (log.size() > 40) log.erase(log.begin());
 }
 
-void dhcpRefreshAll() {
-    const int n = (int)gPorts.size();
-    std::vector<int> autoPorts;
-    std::vector<uint32_t> oldIp(n, 0);
-    for (int i = 0; i < n; i++) {
-        if (!gPorts[i].dhcp) continue;
-        oldIp[i] = gPorts[i].ip;
-        gPorts[i].ip = 0; gPorts[i].mask = 0; gPorts[i].gw = 0;
-        autoPorts.push_back(i);
+namespace {
+void applyOffer(int i, const DhcpOffer& o) {
+    Port& p = gPorts[i];
+    const uint32_t previous = p.ip;
+    p.ip = o.ip; p.mask = o.mask; p.gw = o.gw;
+    p.leaseIp = o.ip; p.leaseDns = o.dns; p.leaseServer = o.serverDev;
+    const double duration = std::max(1, o.leaseMin) * 60.0;
+    p.leaseUntil = gTime + duration;
+    p.renewAt = gTime + duration * 0.5;
+    gDevs[p.dev].dns = o.dns;
+    if (previous != o.ip) {
+        dhcpLogEvent(p.dev, fmt("%s: получен %s от %s (шлюз %s, DNS %s, аренда %d мин)",
+                               p.name.c_str(), ipStrCidr(o.ip,o.mask).c_str(), gDevs[o.serverDev].label.c_str(),
+                               ipStr(o.gw).c_str(), ipStr(o.dns).c_str(), o.leaseMin));
+        dhcpLogEvent(o.serverDev, fmt("%s · %s ← выдан %s (пул %s, аренда %d мин, шлюз %s, DNS %s)",
+                                     gDevs[p.dev].label.c_str(), p.name.c_str(), ipStrCidr(o.ip,o.mask).c_str(),
+                                     gPorts[o.serverPort].name.c_str(), o.leaseMin, ipStr(o.gw).c_str(), ipStr(o.dns).c_str()));
     }
-    for (int i : autoPorts) {
-        int dev = gPorts[i].dev;
-        DhcpOffer o = dhcpFindOffer(i, oldIp[i]);
+}
+void clearActiveLease(Port& p) {
+    if (gDevs[p.dev].dns == p.leaseDns) gDevs[p.dev].dns = 0;
+    p.ip = p.mask = p.gw = 0;
+}
+void releaseLease(Port& p) {
+    p.leaseIp = p.leaseDns = 0;
+    p.leaseUntil = p.renewAt = 0;
+    p.leaseServer = -1;
+}
+}
+static void refreshLeases(bool force) {
+    // Reservations are held until expiration, including while a client is
+    // unplugged. A DHCP server outage does not invalidate a live lease.
+    for (Port& p : gPorts) {
+        if (!p.dhcp) continue;
+        if (p.leaseUntil <= gTime) {
+            clearActiveLease(p);
+            releaseLease(p);
+        }
+        if (!portHasCable((int)(&p - gPorts.data()))) clearActiveLease(p);
+    }
+    for (int i = 0; i < (int)gPorts.size(); ++i) {
+        Port& p = gPorts[i];
+        if (!p.dhcp || (!force && p.renewAt > gTime)) continue;
+        DhcpOffer o = dhcpFindOffer(i, p.leaseIp);
         if (o.ok) {
-            gPorts[i].ip = o.ip; gPorts[i].mask = o.mask; gPorts[i].gw = o.gw;
-            gDevs[dev].dns = o.dns;
-            if (oldIp[i] != o.ip) {
-                dhcpLogEvent(dev, fmt("%s: получен %s от %s (шлюз %s, DNS %s, аренда %d мин)", gPorts[i].name.c_str(),
-                                      ipStrCidr(o.ip, o.mask).c_str(), gDevs[o.serverDev].label.c_str(),
-                                      ipStr(o.gw).c_str(), ipStr(o.dns).c_str(), o.leaseMin));
-                if (o.serverPort >= 0)
-                    dhcpLogEvent(o.serverDev, fmt("%s · %s ← выдан %s (пул %s, аренда %d мин, шлюз %s, DNS %s)",
-                                                  gDevs[dev].label.c_str(), gPorts[i].name.c_str(), ipStrCidr(o.ip, o.mask).c_str(),
-                                                  gPorts[o.serverPort].name.c_str(), o.leaseMin, ipStr(o.gw).c_str(), ipStr(o.dns).c_str()));
-            }
-        } else if (oldIp[i] != 0) {
-            gDevs[dev].dns = 0;
-            dhcpLogEvent(dev, fmt("%s: аренда %s потеряна — DHCP-сервер недоступен или нет кабеля",
-                                  gPorts[i].name.c_str(), ipStrCidr(oldIp[i], ipMaskFromPrefix(24)).c_str()));
+            applyOffer(i, o);
+        } else {
+            // Failed renewal: retain valid parameters while attached.
+            // DHCP discovery/renewal retried at most once per 5 seconds.
+            p.renewAt = gTime + 5.0;
+        }
+    }
+}
+
+void dhcpRefreshAll() { refreshLeases(true); }
+
+void dhcpTick() {
+    static double lastCheck = -1;
+    if (gTime >= lastCheck && gTime - lastCheck < 1.0) return;
+    lastCheck = gTime;
+    for (const Port& p : gPorts) {
+        if (p.dhcp && (p.renewAt <= gTime ||
+                      (p.leaseUntil > 0 && p.leaseUntil <= gTime))) {
+            refreshLeases(false);
+            return;
         }
     }
 }
 
 bool portHasDhcpLease(int portIdx) {
-    return portIdx >= 0 && gPorts[portIdx].dhcp && gPorts[portIdx].ip != 0;
+    return portIdx >= 0 && portIdx < (int)gPorts.size() && gPorts[portIdx].dhcp && gPorts[portIdx].ip != 0 && gPorts[portIdx].leaseUntil > gTime;
 }
 
 // ─────────────────────────── настраиваемые DHCP-пулы ───────────────────────────
@@ -597,12 +647,23 @@ uint32_t dhcpPoolEffectiveDns(uint32_t ifaceIp, const DhcpPool& pool) {
     return pool.dns ? pool.dns : ifaceIp;
 }
 
+bool dhcpRangeBounds(uint32_t ifaceIp, uint32_t ifaceMask, const DhcpPool& pool,
+                     uint32_t& first, uint32_t& last) {
+    const uint32_t net = ifaceIp & ifaceMask;
+    const int limit = poolLastHost(ifaceMask);
+    const bool defaultRange = pool.startHost == 100 && pool.endHost == 199;
+    const int hs = defaultRange ? std::min(100,limit) : std::max(1,pool.startHost);
+    const int he = std::min(pool.endHost,limit);
+    if (!ifaceIp || !ifaceMask || limit == 0 || hs > he) return false;
+    first = net | (uint32_t)hs;
+    last = net | (uint32_t)he;
+    return true;
+}
+
 std::string dhcpRangeText(uint32_t ifaceIp, uint32_t ifaceMask, const DhcpPool& pool) {
-    uint32_t net = ifaceIp & ifaceMask;
-    int last = poolLastHost(ifaceMask);
-    int hs = std::max(1, std::min(pool.startHost, last));
-    int he = std::max(hs, std::min(pool.endHost, last));
-    return fmt("%s–%s", ipStr(net | (uint32_t)hs).c_str(), ipStr(net | (uint32_t)he).c_str());
+    uint32_t first = 0, last = 0;
+    return dhcpRangeBounds(ifaceIp,ifaceMask,pool,first,last)
+        ? ipStr(first) + "–" + ipStr(last) : "-";
 }
 
 DhcpPool* dhcpFindPool(int dev, int ifacePort) {
@@ -673,7 +734,7 @@ std::vector<std::string> dhcpPoolLines(int dev) {
 
 // ═══════════════════════════ НАСТРОЙКА ИНТЕРФЕЙСОВ ═══════════════════════════
 bool applyIp(int dev, int portIdx, const std::string& spec, std::vector<NetLine>& out) {
-    if (dev < 0 || portIdx < 0) return false;
+    if (dev < 0 || dev >= (int)gDevs.size() || portIdx < 0 || portIdx >= (int)gPorts.size() || gPorts[portIdx].dev != dev) return false;
     if (devIsSwitch(dev)) {
         out.push_back({"Коммутатор L2 не имеет IP-интерфейсов.", NC_AMBER});
         return false;
@@ -689,7 +750,7 @@ bool applyIp(int dev, int portIdx, const std::string& spec, std::vector<NetLine>
     }
     int pi = portIdx;
     for (int oi = 0; oi < (int)gPorts.size(); oi++) {
-        if (oi != pi && gPorts[oi].ip == ip) {
+        if (oi != pi && (gPorts[oi].ip == ip || (gPorts[oi].dhcp && gPorts[oi].leaseIp == ip && gPorts[oi].leaseUntil > gTime))) {
             out.push_back({fmt("Адрес %s уже занят: %s · %s", ipStr(ip).c_str(), gDevs[gPorts[oi].dev].label.c_str(), gPorts[oi].name.c_str()), NC_RED});
             out.push_back({"Выбери другой адрес в подсети.", NC_DIM});
             return false;
@@ -698,6 +759,7 @@ bool applyIp(int dev, int portIdx, const std::string& spec, std::vector<NetLine>
     Port& p = gPorts[pi];
     bool wasDhcp = p.dhcp;
     p.dhcp = false;
+    releaseLease(p);
     p.ip = ip; p.mask = mask;
     out.push_back({fmt("%s: назначен IP %s (маска %s%s)", p.name.c_str(), ipStrCidr(ip, mask).c_str(), ipStr(mask).c_str(),
                        wasDhcp ? ", режим: вручную" : ""), NC_GREEN});
@@ -708,7 +770,7 @@ bool applyIp(int dev, int portIdx, const std::string& spec, std::vector<NetLine>
 }
 
 bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<NetLine>& out) {
-    if (dev < 0 || portIdx < 0) return false;
+    if (dev < 0 || dev >= (int)gDevs.size() || portIdx < 0 || portIdx >= (int)gPorts.size() || gPorts[portIdx].dev != dev) return false;
     if (devIsSwitch(dev)) {
         out.push_back({"Коммутатор L2 не имеет IP-интерфейсов.", NC_AMBER});
         return false;
@@ -732,6 +794,10 @@ bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<N
         out.push_back({fmt("Сначала назначь IP интерфейсу %s: ip set %s <ip>/<prefix>", p.name.c_str(), p.name.c_str()), NC_RED});
         return false;
     }
+    if (!isUsableHost(gw, p.mask)) {
+        out.push_back({"Шлюз должен быть допустимым адресом узла.", NC_RED});
+        return false;
+    }
     if (gw == p.ip) {
         out.push_back({"Шлюз не может совпадать с собственным IP интерфейса.", NC_RED});
         return false;
@@ -746,7 +812,7 @@ bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<N
 }
 
 bool applyDhcp(int dev, int portIdx, bool on, std::vector<NetLine>& out) {
-    if (dev < 0 || portIdx < 0) return false;
+    if (dev < 0 || dev >= (int)gDevs.size() || portIdx < 0 || portIdx >= (int)gPorts.size() || gPorts[portIdx].dev != dev) return false;
     if (devIsSwitch(dev)) {
         out.push_back({"Коммутатор L2 не имеет IP-интерфейсов.", NC_AMBER});
         return false;
@@ -758,6 +824,7 @@ bool applyDhcp(int dev, int portIdx, bool on, std::vector<NetLine>& out) {
     Port& p = gPorts[portIdx];
     if (!on) {
         p.dhcp = false;
+        releaseLease(p);
         if (p.ip) {
             out.push_back({fmt("%s: режим «вручную», адрес %s сохранён как статический.", p.name.c_str(), ipStrCidr(p.ip, p.mask).c_str()), NC_GREEN});
             dhcpLogEvent(dev, fmt("%s: авто-режим выключен, адрес %s закреплён вручную", p.name.c_str(), ipStrCidr(p.ip, p.mask).c_str()));
@@ -767,11 +834,19 @@ bool applyDhcp(int dev, int portIdx, bool on, std::vector<NetLine>& out) {
         return true;
     }
     p.dhcp = true;
-    p.ip = 0; p.mask = 0; p.gw = 0;
+    // Explicit "ip auto" is a fresh discovery, unlike a periodic renewal:
+    // release the old local lease so the exercise can request current pool
+    // options and the first available address.
+    clearActiveLease(p);
+    releaseLease(p);
     dhcpLogEvent(dev, fmt("%s: включён авто-режим (DHCP), ищем сервер…", p.name.c_str()));
     DhcpOffer o = dhcpFindOffer(portIdx, 0);
+    p.renewAt = gTime + 5.0;
     if (o.ok) {
         p.ip = o.ip; p.mask = o.mask; p.gw = o.gw;
+        p.leaseIp = o.ip; p.leaseDns = o.dns; p.leaseServer = o.serverDev;
+        p.leaseUntil = gTime + std::max(1, o.leaseMin) * 60.0;
+        p.renewAt = gTime + std::max(1, o.leaseMin) * 30.0;
         gDevs[dev].dns = o.dns;
         dhcpLogEvent(dev, fmt("%s: получен %s от %s, шлюз %s, DNS %s, аренда %d мин", p.name.c_str(),
                               ipStrCidr(o.ip, o.mask).c_str(), gDevs[o.serverDev].label.c_str(),
@@ -802,7 +877,7 @@ bool setDhcpServer(int dev, bool on, std::vector<NetLine>& out) {
         out.push_back({fmt("DHCP-сервер на %s включён.", gDevs[dev].label.c_str()), NC_GREEN});
         for (const std::string& l : dhcpPoolLines(dev)) out.push_back({"  " + l, NC_WHITE});
     } else {
-        out.push_back({fmt("DHCP-сервер на %s выключен. Клиенты с авто-режимом потеряли адреса.", gDevs[dev].label.c_str()), NC_AMBER});
+        out.push_back({fmt("DHCP-сервер на %s выключен. Действующие аренды сохраняются до истечения срока; новые адреса не выдаются.", gDevs[dev].label.c_str()), NC_AMBER});
     }
     return true;
 }
@@ -892,6 +967,7 @@ RouteTrace ipTrace(int srcDev, uint32_t target) {
     RouteTrace tr;
     tr.target = target;
     if (srcDev < 0 || srcDev >= (int)gDevs.size()) { tr.message = "Устройство не найдено."; return tr; }
+    if (!workshopOnline(srcDev)) { tr.message = "Устройство обесточено или неисправно."; return tr; }
     const DeviceInfo& S = gDevs[srcDev];
 
     // 0) собственный адрес
@@ -1118,7 +1194,7 @@ void portTrafficKick(const std::vector<int>& ports, double duration) {
 
 // ═══════════════════════════ DNS ═══════════════════════════
 bool dnsServerLookup(int serverDev, const std::string& name, uint32_t& outIp) {
-    if (serverDev < 0 || serverDev >= (int)gDevs.size()) return false;
+    if (serverDev < 0 || serverDev >= (int)gDevs.size() || !workshopOnline(serverDev)) return false;
     std::string lo = strLower(name);
     for (const DnsRecord& r : gDevs[serverDev].dnsRecords)
         if (strLower(r.name) == lo) { outIp = r.ip; return true; }

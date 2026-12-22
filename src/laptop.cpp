@@ -1,3 +1,4 @@
+#include "workshop.hpp"
 // laptop.cpp — носимый ноутбук-консоль администратора: подключение к устройствам
 // (коммутатор, роутер, PC...) и выполнение их команд через удалённый терминал.
 #include "ui.hpp"
@@ -111,6 +112,10 @@ void lapHelp(std::vector<NetLine>& out) {
 }
 
 void lapConnect(int target, std::vector<NetLine>& out) {
+    if (!workshopBooted(target)) {
+        out.push_back({"Устройство выключено: проверь питание и комплектующие.", NC_AMBER});
+        return;
+    }
     sLapDev = target;
     const DeviceInfo& D = gDevs[target];
     int linked = 0;
@@ -235,7 +240,10 @@ void uiLaptopExecute(const std::string& cmdRaw) {
             out.push_back({fmt("Сеанс с %s завершён. Консоль ноутбука.", gDevs[sLapDev].label.c_str()), NC_CYAN});
             sLapDev = -1;
         } else {
-            runCliCommand(sLapDev, cmd, out, clear, close);
+            if (!workshopBooted(sLapDev)) {
+                out.push_back({"Связь потеряна: устройство не работает.", NC_AMBER});
+                sLapDev = -1;
+            } else runCliCommand(sLapDev, cmd, out, clear, close);
             if (close) {                        // на всякий случай: exit перехвачен выше
                 close = false;
                 out.push_back({fmt("Сеанс с %s завершён. Консоль ноутбука.", gDevs[sLapDev].label.c_str()), NC_CYAN});

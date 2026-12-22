@@ -1,5 +1,6 @@
 // app.cpp — игровое взаимодействие с миром: выбор/соединение портов, F, ноутбук, справка.
 #include "app.hpp"
+#include "settings.hpp"
 #include "ui.hpp"
 #include "world.hpp"
 
@@ -9,22 +10,25 @@ void addToast(const std::string& text, Color color) {
 }
 
 void updateInteraction() {
-    bool pressUse    = IsKeyPressed(KEY_E) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-    bool pressCut    = IsKeyPressed(KEY_X);
-    bool pressCancel = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) || IsKeyPressed(KEY_Q);
+    bool pressUse    = IsKeyPressed(settingsKey(GameAction::Use)) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool pressCut    = IsKeyPressed(settingsKey(GameAction::Cut));
+    bool pressCancel = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) || IsKeyPressed(settingsKey(GameAction::Cancel));
 
     if (IsKeyPressed(KEY_F1)) uiToggleHelp();
     if (IsKeyPressed(KEY_ESCAPE)) {
         if (gPending >= 0) {
             gPending = -1;
             addToast("Выбор отменён", {150, 168, 190, 255});
+        } else if (uiHelpOpen()) {
+            uiCloseHelp();
         } else {
-            gQuit = true;
+            settingsOpen();
         }
+        return;
     }
 
     // Ноутбук можно достать в любой момент, когда открыт только мир (не справка / не окно).
-    if (!uiHelpOpen() && (IsKeyPressed(KEY_L) || IsKeyPressed(KEY_GRAVE))) {
+    if (!uiHelpOpen() && (IsKeyPressed(settingsKey(GameAction::Laptop)) || IsKeyPressed(KEY_GRAVE))) {
         uiOpenLaptop();
         return;
     }
@@ -35,13 +39,13 @@ void updateInteraction() {
     }
 
     // F — открыть окно устройства под прицелом (обзор / приложения / терминал)
-    if (IsKeyPressed(KEY_F) && gHoverDev >= 0) {
+    if (IsKeyPressed(settingsKey(GameAction::Device)) && gHoverDev >= 0) {
         uiOpenPanel(gHoverDev);
         return;
     }
 
     // C — достать ноутбук и сразу подключиться к устройству под прицелом
-    if (IsKeyPressed(KEY_C) && gHoverDev >= 0) {
+    if (IsKeyPressed(settingsKey(GameAction::Terminal)) && gHoverDev >= 0) {
         uiOpenLaptop();
         uiLaptopExecute("connect " + gDevs[gHoverDev].id);
         return;
@@ -60,7 +64,7 @@ void updateInteraction() {
                 gPending = gHover;
                 addToast("Выбран " + portTitle(gHover) + " — теперь выбери второй порт", {110, 230, 255, 255});
             } else {
-                addToast("Порт " + portTitle(gHover) + " занят — нажми X, чтобы отключить кабель", {255, 190, 90, 255});
+                addToast("Порт " + portTitle(gHover) + " занят — нажми " + settingsKeyName(GameAction::Cut) + ", чтобы отключить кабель", {255, 190, 90, 255});
             }
         } else if (gHover == gPending) {
             gPending = -1;

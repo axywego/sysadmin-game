@@ -13,5 +13,6 @@ struct TicketInfo {
 
 const std::vector<TicketInfo>& ticketsAll();
 bool ticketDone(const std::string& id);
+bool ticketDoneCached(const std::string& id); // last periodic observation for UI, no network search
 int  ticketsDoneCount();
 void ticketsRefresh();     // вызывать периодически: выдаёт тост о только что выполненной заявке

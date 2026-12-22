@@ -17,7 +17,7 @@
 #include <initializer_list>
 
 // ─────────────────────────── константы мира ───────────────────────────
-static const float ROOM_HX = 8.0f;   // половина ширины комнаты (X)
+static const float ROOM_HX = 12.0f;   // половина ширины комнаты (X)
 static const float ROOM_HZ = 6.0f;   // половина глубины комнаты (Z)
 static const float ROOM_H  = 3.2f;
 static const float EYE     = 1.68f;  // высота глаз

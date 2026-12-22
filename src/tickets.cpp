@@ -137,14 +137,13 @@ bool ticketDone(const std::string& id) {
     return false;
 }
 
-int ticketsDoneCount() {
-    int n = 0;
-    for (const TicketInfo& t : ticketsAll()) if (ticketDone(t.id)) n++;
-    return n;
+namespace { std::vector<std::string> notified; }
+bool ticketDoneCached(const std::string& id) {
+    return std::find(notified.begin(), notified.end(), id) != notified.end();
 }
+int ticketsDoneCount() { return static_cast<int>(notified.size()); }
 
 void ticketsRefresh() {
-    static std::vector<std::string> notified;
     std::vector<std::string> now;
     for (const TicketInfo& t : ticketsAll()) {
         if (!ticketDone(t.id)) continue;

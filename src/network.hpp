@@ -40,6 +40,10 @@ struct Port {
     Color linkColor{};     // цвет кабеля
     uint32_t ip = 0, mask = 0, gw = 0;
     std::string mac;       // MAC-адрес порта
+    // Runtime lease; not persisted as a permanent IP reservation.
+    uint32_t leaseIp = 0, leaseDns = 0;
+    double leaseUntil = 0, renewAt = 0;
+    int leaseServer = -1;
     bool dhcp = false;     // true = адрес получается автоматически по DHCP
     bool enabled = true;   // административное состояние (no shutdown / shutdown)
 
@@ -133,6 +137,7 @@ bool applyIp(int dev, int portIdx, const std::string& spec, std::vector<NetLine>
 bool applyGateway(int dev, int portIdx, const std::string& gwSpec, std::vector<NetLine>& out);
 bool applyDhcp(int dev, int portIdx, bool on, std::vector<NetLine>& out);
 bool setDhcpServer(int dev, bool on, std::vector<NetLine>& out);
+void dhcpTick(); // periodic renewal/expiration; time is simulated gTime
 void dhcpRefreshAll();   // пересчитать автоматические адреса после изменения кабелей/сервера
 bool portHasDhcpLease(int portIdx);
 void dhcpLogEvent(int dev, const std::string& text);
@@ -141,6 +146,7 @@ DhcpPool*   dhcpFindPool(int dev, int ifacePort);             // только с
 bool        dhcpPoolHasChanges(int dev, int ifacePort);
 std::string dhcpPoolSummary(const DhcpPool& pool, int dev, int ifacePort);
 void        dhcpResetPool(int dev, int ifacePort);
+bool dhcpRangeBounds(uint32_t ifaceIp, uint32_t ifaceMask, const DhcpPool& pool, uint32_t& first, uint32_t& last);
 std::string dhcpRangeText(uint32_t ifaceIp, uint32_t ifaceMask, const DhcpPool& pool);
 uint32_t    dhcpPoolEffectiveGw(uint32_t ifaceIp, const DhcpPool& pool);
 uint32_t    dhcpPoolEffectiveDns(uint32_t ifaceIp, const DhcpPool& pool);

@@ -1,0 +1,32 @@
+# Out-of-tree CMake outputs
+/build*/
+/out/
+/CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+_deps/
+Testing/
+
+# Compiler/linker and IDE artifacts
+*.o
+*.obj
+*.d
+*.exe
+*.dll
+*.lib
+*.a
+*.pdb
+*.ilk
+*.user
+.vs/
+/sao
+
+# Local game data
+sao.conf
+sao_selftest.conf
+sao_settings.conf
+settings.conf
+/dist/
+sao-settings.conf

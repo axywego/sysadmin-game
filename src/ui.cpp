@@ -6,7 +6,9 @@
 #include "world.hpp"
 #include "cli.hpp"
 #include "tickets.hpp"
-#include <unistd.h>
+#include "settings.hpp"
+#include "workshop.hpp"
+#include <filesystem>
 
 Font gFontReg, gFontBold, gFontMono;
 
@@ -23,19 +25,11 @@ Font loadGameFont(std::initializer_list<const char*> candidates, const std::vect
         const char* paths[3] = {p, nullptr, nullptr};
         std::string byExe, byExeUp;
         // путь относительно самого бинарника — чтобы запускать ./sao можно было из любой папки
-        char exe[1024];
-        ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-        if (n > 0) {
-            exe[n] = 0;
-            std::string dir(exe);
-            size_t slash = dir.find_last_of('/');
-            if (slash != std::string::npos) {
-                dir = dir.substr(0, slash);
-                byExe = dir + "/" + p;
-                byExeUp = dir + "/../" + p;
-                paths[1] = byExe.c_str();
-                paths[2] = byExeUp.c_str();
-            }
+        const char* dir = GetApplicationDirectory();
+        if (dir && *dir && !std::filesystem::path(p).is_absolute()) {
+            byExe = (std::filesystem::path(dir) / p).string();
+            byExeUp = (std::filesystem::path(dir) / ".." / p).string();
+            paths[1] = byExe.c_str(); paths[2] = byExeUp.c_str();
         }
         for (const char* pp : paths) {
             if (!pp || !fileReadable(pp)) continue;
@@ -319,6 +313,14 @@ void uiClosePanel() {
 
 void uiOpenPanel(int dev) {
     if (dev < 0 || dev >= (int)gDevs.size()) return;
+    if (!workshopBooted(dev)) {
+        addToast("Устройство не работает: проверь питание и комплектующие (H).", NC_AMBER);
+        return;
+    }
+    if (gDevs[dev].kind == "pc" && !workshopDisplayReady(dev)) {
+        addToast("Нет изображения. Проверь питание монитора и его видеокабель (H).", NC_AMBER);
+        return;
+    }
     if (sPanelOpen) uiClosePanel();
     if (uiLaptopOpen()) uiCloseLaptop();
     sPanelOpen = true;
@@ -1189,7 +1191,7 @@ void DrawTicketsApp(const PanelLayout& L, int dev, const AppLayout& A) {
     DrawStr(gFontReg, 13, fmt("Заявки офиса · выполнено %d из %d · клик по строке — подробности", done, (int)ts.size()),
             bx, L.body.y + 36, {150, 170, 196, 245});
     for (int i = 0; i < (int)ts.size() && i < 8; i++) {
-        bool dn = ticketDone(ts[i].id);
+        bool dn = ticketDoneCached(ts[i].id);
         bool sel = (sTicketSel == i);
         bool hov = CheckCollisionPointRec(mp, A.ticketRow[i]);
         Rectangle r = A.ticketRow[i];
@@ -1209,8 +1211,8 @@ void DrawTicketsApp(const PanelLayout& L, int dev, const AppLayout& A) {
     if (n == 0) return;
     Rectangle box = {bx, A.ticketRow[n - 1].y + 42, bw, L.body.y + L.body.height - 40 - (A.ticketRow[n - 1].y + 42)};
     DrawRectangleRounded(box, 0.06f, 6, {13, 19, 30, 255});
-    DrawRectangleRoundedLinesEx(box, 0.06f, 6, 1.2f, ticketDone(ts[sTicketSel].id) ? Color{70, 150, 104, 220} : Color{56, 76, 104, 230});
-    bool dn = ticketDone(ts[sTicketSel].id);
+    DrawRectangleRoundedLinesEx(box, 0.06f, 6, 1.2f, ticketDoneCached(ts[sTicketSel].id) ? Color{70, 150, 104, 220} : Color{56, 76, 104, 230});
+    bool dn = ticketDoneCached(ts[sTicketSel].id);
     DrawStr(gFontBold, 16, fmt("%s  ·  %s", ts[sTicketSel].title.c_str(), dn ? "ВЫПОЛНЕНА ✓" : "ОТКРЫТА"),
             box.x + 16, box.y + 10, dn ? NC_GREEN : NC_AMBER);
     drawWrapped(gFontReg, 14, ts[sTicketSel].desc, box.x + 16, box.y + 38, box.width - 32, {214, 226, 240, 255}, 20.0f, 3);
@@ -1376,17 +1378,19 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
     if (!panelOpen && !sHelp) {
         int hoverDev = (gHover >= 0) ? gPorts[gHover].dev : -1;
         int pendDev  = (gPending >= 0) ? gPorts[gPending].dev : -1;
-        std::vector<float> devDist(gDevs.size(), 1e9f);
+        static std::vector<float> devDist;
+        devDist.assign(gDevs.size(), 1e9f);
         for (int di = 0; di < (int)gDevs.size(); di++)
             for (int pi : gDevs[di].ports)
-                devDist[di] = std::min(devDist[di], vlen(vsub(gPorts[pi].pos, cam.position)));
+                { const auto delta = vsub(gPorts[pi].pos, cam.position); devDist[di] = std::min(devDist[di], vdot(delta, delta)); }
         for (int i = 0; i < (int)gPorts.size(); i++) {
             const Port& p = gPorts[i];
+            if (p.dev < 0 || p.parent >= 0) continue;
             const DeviceInfo& dv = gDevs[p.dev];
             bool show = (i == gHover || i == gPending);
             if (p.dev == hoverDev) show = true;
-            if (gPending >= 0 && p.dev == pendDev && devDist[p.dev] < 3.4f) show = true;
-            if (gPending < 0 && devDist[p.dev] < 2.4f) show = true;
+            if (gPending >= 0 && p.dev == pendDev && devDist[p.dev] < 3.4f * 3.4f) show = true;
+            if (gPending < 0 && devDist[p.dev] < 2.4f * 2.4f) show = true;
             if (!show) continue;
             Vector3 rel = vsub(p.pos, cam.position);
             if (vdot(rel, fwd) < 0.2f) continue;
@@ -1423,7 +1427,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
     DrawRectangleRounded(hp, 0.25f, 8, {10, 14, 22, 212});
     DrawRectangleRoundedLinesEx(hp, 0.25f, 8, 1.5f, {70, 190, 255, 120});
     DrawStr(gFontBold, 21, "SYSADMIN", 34, 25, {236, 244, 252, 255});
-    DrawStr(gFontReg, 14, "прототип 0.4 · офис «ТехноЛаб»", 34, 52, {128, 200, 232, 235});
+    DrawStr(gFontReg, 14, "ТехноЛаб · инженерная мастерская", 34, 52, {128, 200, 232, 235});
 
     // ── счётчик справа ──
     std::string stat = fmt("кабелей: %d   ·   свободных портов: %d", cableCount(), freePortCount());
@@ -1453,7 +1457,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
         if (gPending >= 0) {
             PillStyle st; std::string txt;
             if (gHover >= 0 && gHover != gPending && gPorts[gHover].link < 0) {
-                txt = fmt("[E]  Соединить:  %s  ↔  %s        [ПКМ] отмена",
+                txt = fmt("[%s]  Соединить:  %s  ↔  %s        [ПКМ] отмена", settingsKeyName(GameAction::Use).c_str(),
                           portTitle(gPending).c_str(), portTitle(gHover).c_str());
                 st = {{12, 44, 28, 234}, {96, 240, 142, 255}, {196, 255, 214, 255}};
             } else {
@@ -1466,10 +1470,10 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
         } else if (gHover >= 0) {
             PillStyle st; std::string txt;
             if (gPorts[gHover].link < 0) {
-                txt = fmt("[E]  Подключить кабель  →  %s", portTitle(gHover).c_str());
+                txt = fmt("[%s]  Подключить кабель  →  %s", settingsKeyName(GameAction::Use).c_str(), portTitle(gHover).c_str());
                 st = {{10, 38, 56, 234}, {110, 230, 255, 255}, {186, 242, 255, 255}};
             } else {
-                txt = fmt("[X]  Отключить кабель:  %s  ↔  %s",
+                txt = fmt("[%s]  Отключить кабель:  %s  ↔  %s", settingsKeyName(GameAction::Cut).c_str(),
                           portTitle(gHover).c_str(), portTitle(gPorts[gHover].link).c_str());
                 st = {{54, 38, 10, 234}, {255, 190, 90, 245}, {255, 224, 156, 255}};
             }
@@ -1484,7 +1488,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
             fs.border = {120, 150, 190, 200};
             fs.text = {206, 222, 240, 255};
             fs.padX = 13; fs.padY = 5; fs.line = 1.2f;
-            std::string fsTxt = fmt("[F]  Открыть %s — обзор, приложения, терминал   ·   [C] консоль в ноутбуке", gDevs[gHoverDev].label.c_str());
+            std::string fsTxt = fmt("[%s] Открыть %s    ·    [%s] консоль в ноутбуке", settingsKeyName(GameAction::Device).c_str(), gDevs[gHoverDev].label.c_str(), settingsKeyName(GameAction::Terminal).c_str());
             if (hasMain) {
                 DrawPillC(gFontReg, 14, fsTxt, cx, H - 130.0f, fs);
             } else {
@@ -1497,7 +1501,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
 
     // ── нижняя строка управления ──
     if (!laptopOpen) {
-        std::string ctrlLine = "WASD — идти · Shift — бег · E / ЛКМ — порт · X — отключить кабель · F — устройство · L — ноутбук · F1 — помощь";
+        std::string ctrlLine = "H — оборудование · O — магазин · T — доставка · F2 — база знаний · F1 — управление · Esc — пауза";
         PillStyle cs;
         cs.bg = {8, 12, 18, 190}; cs.border = {40, 52, 70, 170}; cs.text = {150, 168, 190, 235};
         cs.padX = 14; cs.padY = 5; cs.line = 1.0f;
@@ -1507,24 +1511,25 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
     // ── справка ──
     if (sHelp) {
         DrawRectangle(0, 0, (int)W, (int)H, {0, 0, 0, 95});
-        const float pw = 900, ph = 548;
+        const float pw = std::min(900.f, W - 20.f), ph = std::min(548.f, H - 12.f);
         Rectangle pr = {(W - pw) * 0.5f, (H - ph) * 0.5f, pw, ph};
         DrawRectangleRounded(pr, 0.035f, 8, {13, 18, 27, 244});
         DrawRectangleRoundedLinesEx(pr, 0.035f, 8, 1.8f, {70, 190, 255, 190});
 
         DrawStr(gFontBold, 27, "SYSADMIN", pr.x + 28, pr.y + 20, {236, 244, 252, 255});
-        DrawStr(gFontReg, 15, "прототип 0.4 · офис, кабели, VLAN, маршруты, DNS, свой DHCP и ноутбук-консоль", pr.x + 28, pr.y + 55, {128, 200, 232, 235});
+        DrawStr(gFontReg, 15, "Практикум: собери компьютер, подай питание, подключи его к сети и проверь связь.", pr.x + 28, pr.y + 55, {128, 200, 232, 235});
 
-        struct Line { const char* key; const char* text; };
+        using A = GameAction;
+        struct Line { std::string key, text; };
         const Line lines[] = {
-            {"Цель",    "собрать сеть: кабели, адреса, VLAN/маршруты, DNS и DHCP — и проверить пингом."},
-            {"Мышь",    "осматриваться   ·   WASD — идти   ·   Shift — бежать"},
-            {"E / ЛКМ", "выбрать порт под прицелом, навестись на второй и снова E — кабель готов."},
-            {"X",       "отключить кабель от занятого порта   ·   ПКМ / Q — отменить выбор"},
-            {"F",       "открыть устройство под прицелом: Обзор · Приложения · Терминал."},
-            {"L / `",   "достать ноутбук-консоль: devices, connect <id>, disconnect. C — подключиться к устройству под прицелом."},
-            {"CLI",     "enable → configure terminal → interface / vlan / ip route / ip dhcp pool; write memory — сохранить."},
-            {"F1",      "открыть или закрыть эту справку   ·   Esc (без окна) — выход из игры"},
+            {settingsKeyName(A::Forward) + "/" + settingsKeyName(A::Back), "Перемещение; мышь — обзор. Остальные клавиши можно изменить в паузе."},
+            {settingsKeyName(A::Use) + " / ЛКМ", "Наведи прицел на первый, затем второй свободный Ethernet-порт."},
+            {settingsKeyName(A::Cut), "Убрать Ethernet-кабель. ПКМ отменяет выбор первого разъёма."},
+            {settingsKeyName(A::Device), "Открыть устройство под прицелом: обзор, приложения, терминал."},
+            {settingsKeyName(A::Laptop), "Ноутбук: devices → connect pc1 → enable. Проводить настройку можно и без монитора."},
+            {"H / O / T", "Мастерская / заказ деталей / выдача и размещение."},
+            {"F2", "База знаний: как собрать ПК, проложить кабели и проверить DHCP."},
+            {"F1 / Esc", "Справка / пауза. В паузе: чувствительность, управление и экран."},
         };
         float y = pr.y + 90;
         for (const Line& l : lines) {
@@ -1546,7 +1551,7 @@ void drawHud(const Camera3D& cam, Vector3 fwd) {
         PillStyle st;
         st.bg = {12, 44, 62, 235}; st.border = {110, 230, 255, 220}; st.text = {190, 244, 255, 255};
         st.padX = 16; st.padY = 7; st.line = 1.6f;
-        DrawPillC(gFontBold, 16, "E / ЛКМ / F1 — начать", pr.x + pw * 0.5f, pr.y + ph - 34, st);
+        DrawPillC(gFontBold, 16, settingsKeyName(GameAction::Use) + " / ЛКМ / F1 — начать", pr.x + pw * 0.5f, pr.y + ph - 34, st);
     }
 
     // ноутбук и окно устройства рисуются поверх всего

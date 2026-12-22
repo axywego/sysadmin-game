@@ -279,9 +279,13 @@ void cmdDhcp(int dev, const std::vector<std::string>& tok, std::vector<NetLine>&
     bool anyLease = false;
     for (int i = 0; i < (int)gPorts.size(); i++) {
         const Port& p = gPorts[i];
-        if (!p.dhcp || !p.ip) continue;
+        if (!p.dhcp || p.leaseServer != dev || !p.leaseIp || p.leaseUntil <= gTime) continue;
         if (!anyLease) { out.push_back({"Аренды:", NC_CYAN}); anyLease = true; }
-        out.push_back({fmt("  %s · %s  %s  %s", gDevs[p.dev].label.c_str(), p.name.c_str(), ipStrCidr(p.ip, p.mask).c_str(), p.mac.c_str()), NC_WHITE});
+        out.push_back({fmt("  %s · %s  %s  %s  %s, осталось %d с",
+                          gDevs[p.dev].label.c_str(), p.name.c_str(),
+                          (p.ip ? ipStrCidr(p.ip,p.mask) : ipStr(p.leaseIp)).c_str(),
+                          p.mac.c_str(), p.ip ? "активна" : "зарезервирована",
+                          (int)std::max(0.0,p.leaseUntil-gTime)), NC_WHITE});
     }
         out.push_back({"  В глобальном режиме: ip dhcp pool <lan1|lan2|…> — настроить диапазон, шлюз, DNS, аренду и исключения пула.", NC_DIM});
     if (!anyLease) out.push_back({"Аренд пока нет.", NC_DIM});
@@ -448,9 +452,11 @@ void showRunningConfig(int dev, std::vector<NetLine>& out) {
         const Port& sp = gPorts[pi];
         out.push_back({fmt("ip dhcp pool %s", pool.iface.c_str()), NC_WHITE});
         if (sp.ip && sp.mask) {
-            uint32_t net = sp.ip & sp.mask;
-            out.push_back({fmt(" range %s %s", ipStr(net | (uint32_t)std::max(1, std::min(pool.startHost, 254))).c_str(),
-                               ipStr(net | (uint32_t)std::max(1, std::min(pool.endHost, 254))).c_str()), NC_WHITE});
+            uint32_t first = 0, last = 0;
+            if (dhcpRangeBounds(sp.ip,sp.mask,pool,first,last))
+                out.push_back({" range " + ipStr(first) + " " + ipStr(last), NC_WHITE});
+            else
+                out.push_back({" ! range is invalid for interface subnet", NC_AMBER});
         }
         if (pool.gw) out.push_back({fmt(" default-router %s", ipStr(pool.gw).c_str()), NC_WHITE});
         if (pool.dns) out.push_back({fmt(" dns-server %s", ipStr(pool.dns).c_str()), NC_WHITE});
@@ -716,21 +722,29 @@ int poolIfacePort(int dev, const CliSession& ss) {
 
 bool poolParseHost(int pi, const std::string& tok, int& host, std::string& err) {
     const Port& sp = gPorts[pi];
-    uint32_t ip = 0;
+    if (!sp.ip || !sp.mask || ~sp.mask <= 1u) {
+        err = "Сначала настройте пригодную IPv4-подсеть интерфейса.";
+        return false;
+    }
+    const uint32_t limit = std::min(254u, ~sp.mask - 1u);
+    uint32_t ip = 0, value = 0;
     if (parseIpv4(tok, ip)) {
-        if (!sp.ip || !sp.mask) { err = "У интерфейса пула нет IP-адреса — сначала назначь адрес интерфейсу."; return false; }
-        uint32_t net = sp.ip & sp.mask;
-        if (!inSubnet(sp.ip, sp.mask, ip) || ip == net || ip == (net | ~sp.mask)) {
-            err = fmt("Адрес %s не входит в подсеть %s.", tok.c_str(), ipStrCidr(net, sp.mask).c_str());
+        if (!inSubnet(sp.ip, sp.mask, ip) || !isUsableHost(ip,sp.mask)) {
+            err = fmt("Адрес %s не входит в диапазон хостов %s.",tok.c_str(),ipStrCidr(sp.ip,sp.mask).c_str());
             return false;
         }
-        host = (int)(ip & ~sp.mask);
-        return true;
+        value = ip & ~sp.mask;
+    } else {
+        if (tok.empty() || tok.size() > 3) { err = "Неверный номер хоста."; return false; }
+        for (char c : tok)
+            if (!isdigit((unsigned char)c)) { err = "Неверный номер хоста."; return false; }
+        value = (uint32_t)atoi(tok.c_str());
     }
-    if (tok.empty() || tok.size() > 3) { err = fmt("Неверный номер хоста: '%s'.", tok.c_str()); return false; }
-    for (char c : tok) if (!isdigit((unsigned char)c)) { err = fmt("Неверный адрес или номер хоста: '%s'.", tok.c_str()); return false; }
-    host = atoi(tok.c_str());
-    if (host < 1 || host > 254) { err = "Номер хоста должен быть от 1 до 254."; return false; }
+    if (value < 1u || value > limit) {
+        err = fmt("Номер хоста в данном учебном пуле: от 1 до %u.",limit);
+        return false;
+    }
+    host = (int)value;
     return true;
 }
 
@@ -791,7 +805,7 @@ void execDhcpPool(int dev, const std::vector<std::string>& tok,
         if (strLower(tok[1]) == "none") { pool.gw = 0; changed("Шлюз по умолчанию сброшен на адрес интерфейса."); return; }
         uint32_t gw = 0;
         if (!parseIpv4(tok[1], gw) || gw == 0) { out.push_back({fmt("Неверный IP шлюза '%s'.", tok[1].c_str()), NC_RED}); return; }
-        if (sp.ip && sp.mask && (!inSubnet(sp.ip, sp.mask, gw) || gw == (sp.ip & sp.mask) || gw == (sp.ip | ~sp.mask))) {
+        if (!sp.ip || !sp.mask || !inSubnet(sp.ip, sp.mask, gw) || !isUsableHost(gw,sp.mask)) {
             out.push_back({fmt("Шлюз %s вне подсети интерфейса %s.", ipStr(gw).c_str(), sp.name.c_str()), NC_RED});
             return;
         }
@@ -813,13 +827,14 @@ void execDhcpPool(int dev, const std::vector<std::string>& tok,
         if (tok.size() < 2) { out.push_back({"Использование: dns-server <ip|none>", NC_DIM}); return; }
         if (strLower(tok[1]) == "none") { pool.dns = 0; changed("DNS для клиентов — адрес интерфейса."); return; }
         uint32_t d = 0;
-        if (!parseIpv4(tok[1], d) || d == 0) { out.push_back({fmt("Неверный IP DNS-сервера '%s'.", tok[1].c_str()), NC_RED}); return; }
+        if (!parseIpv4(tok[1], d) || (d >> 24) == 0 || (d >> 24) == 127 || (d >> 24) >= 224) { out.push_back({fmt("Неверный IP DNS-сервера '%s'.", tok[1].c_str()), NC_RED}); return; }
         pool.dns = d;
         changed(fmt("Пул %s: DNS-сервер для клиентов %s.", sp.name.c_str(), ipStr(d).c_str()));
         return;
     }
     if (cmd == "lease") {
         if (tok.size() < 2) { out.push_back({"Использование: lease <минуты>   например: lease 720", NC_DIM}); return; }
+        if (tok[1].size() > 6) { out.push_back({"Срок аренды слишком велик.", NC_RED}); return; }
         for (char c : tok[1]) if (!isdigit((unsigned char)c)) { out.push_back({"Время аренды задаётся целым числом минут.", NC_RED}); return; }
         int m = atoi(tok[1].c_str());
         if (m < 1 || m > 525600) { out.push_back({"Аренда: от 1 до 525600 минут (1 год).", NC_RED}); return; }
@@ -924,6 +939,7 @@ void execConfig(int dev, const std::vector<std::string>& tok, const std::string&
         if (tok.size() < 2) { out.push_back({"Использование: vlan <1-4094>", NC_DIM}); return; }
         int id = atoi(tok[1].c_str());
         bool digits = !tok[1].empty();
+        if (tok[1].size() > 6) { out.push_back({"Срок аренды слишком велик.", NC_RED}); return; }
         for (char c : tok[1]) if (!isdigit((unsigned char)c)) digits = false;
         if (!digits || id < 1 || id > 4094) { out.push_back({"VLAN вне диапазона 1–4094.", NC_RED}); return; }
         bool created = false;

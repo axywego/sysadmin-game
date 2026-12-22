@@ -2,7 +2,10 @@
 // Формат построчный, с ключевыми словами; загрузка накладывается на сцену по умолчанию.
 #include "config.hpp"
 #include "world.hpp"
+#include "workshop.hpp"
 #include <fstream>
+#include <filesystem>
+#include <chrono>
 #include <sstream>
 
 namespace {
@@ -27,7 +30,8 @@ bool configSave(const std::string& path, std::string* err) {
     std::string tmp = path + ".tmp";
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) { if (err) *err = "не удалось открыть файл на запись"; return false; }
-    f << "# sao-config 4 — конфигурация офиса SysAdmin\n";
+    f << "# sao-config 5 — конфигурация офиса SysAdmin\n";
+    workshopWrite(f); // materialize dynamic devices before applying their network records
     f << "# устройства\n";
     for (const DeviceInfo& d : gDevs) f << "hostname " << d.id << " " << d.hostname << "\n";
     f << "# физические порты: ip mask gw dhcp enabled\n";
@@ -92,9 +96,27 @@ bool configSave(const std::string& path, std::string* err) {
     }
     f.close();
     if (!f) { if (err) *err = "ошибка записи"; remove(tmp.c_str()); return false; }
-    if (rename(tmp.c_str(), path.c_str()) != 0) {
-        remove(path.c_str());
-        if (rename(tmp.c_str(), path.c_str()) != 0) { if (err) *err = "не удалось заменить файл"; remove(tmp.c_str()); return false; }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::rename(tmp, path, ec); // replace atomically on platforms where rename allows it
+    if (ec) {
+        // On Windows an existing destination may require two renames. Never unlink the
+        // player's only good save; if installation fails, restore the original.
+        const auto backup = path + ".previous." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        if (!fs::is_regular_file(path, ec) || fs::exists(backup, ec)) {
+            if (err) *err = "не удалось заменить файл; прежнее сохранение не изменено";
+            return false;
+        }
+        fs::rename(path, backup, ec);
+        if (ec) { if (err) *err = "не удалось сохранить резервную копию"; return false; }
+        fs::rename(tmp, path, ec);
+        if (ec) {
+            std::error_code restore;
+            fs::rename(backup, path, restore);
+            if (err) *err = restore ? "резервная копия: " + backup : "прежнее сохранение восстановлено";
+            return false;
+        }
+        fs::remove(backup, ec);
     }
     return true;
 }
@@ -127,6 +149,7 @@ bool configLoad(const std::string& path, std::string* err) {
         std::istringstream is(line);
         std::string key;
         if (!(is >> key) || key.empty() || key[0] == '#') continue;
+        if (key.rfind("workshop_", 0) == 0) { workshopRead(line); continue; }
         if (key == "hostname") {
             std::string id, h; is >> id >> h;
             int d = findDevice(id.c_str());
